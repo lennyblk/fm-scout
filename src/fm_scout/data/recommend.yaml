@@ -15,6 +15,8 @@ max_age: 28             # recrues
 growth_weight: 0.08
 growth_full_age: 20
 growth_zero_age: 26
+swap_margin: 3          # doublure meilleure d'au moins ce nombre de points : conseil d'inverser
+ca_tolerance: 15        # une recrue peut avoir ce nombre de points de CA de moins que le joueur remplacé (sauf espoir dont la PA l'atteint)
 prospect_tolerance: 4   # un espoir peut être ce nombre de points sous le niveau exigé, si son bonus compense
 reputation_margin: 300  # club vendeur au plus à cette réputation au-dessus du mien
 wage_factor: 1.0        # salaire max = facteur x plus gros salaire de mon effectif

@@ -159,6 +159,11 @@ def print_report(report: dict[str, Any], data: Dataset) -> None:
             potential = f" | CA {c['ca']} PA {c['pa']}, potentiel +{c['growth']}" if "pa" in c else ""
             print(f"   {mark} {c['name']}, {c.get('age', '?')} ans, {c['club'] or 'Libre'} | "
                   f"~{cash(c['planned_fee'])}, {cash(c['wage_max'])}/sem | {c['role']} {c['role_score']}{gain} ({c['for']}){potential}")
+    if report.get("swaps"):
+        print("\nÀ inverser dans ton plan (doublure meilleure que le titulaire) :")
+        for n in report["swaps"]:
+            print(f"   {n['position']} : {n['starter']['name']} ({n['starter']['score']}) avant "
+                  f"{n['backup']['name']} ({n['backup']['score']})")
     print(f"\nPlan d'achat (=>) : ~{cash(report['spent'])} sur {cash(report['budget'])}, marge de prix incluse.")
     print("Moins urgent : " + (", ".join(n["position"] for n in report["later"]) or "rien"))
     print("Rien à signaler : " + (", ".join(n["position"] for n in report["ok"]) or "aucun poste"))

@@ -78,7 +78,8 @@ def _summary(row: pd.Series, score: float | None, growth: float) -> dict[str, An
     end = row.get("contract_end")
     return {"player_id": row["player_id"], "name": row["name"],
             "age": None if pd.isna(row.get("age")) else int(row["age"]), "score": round(score, 1), "growth": round(growth, 1),
-            "contract_end": None if end is None or pd.isna(end) else end.date().isoformat()}
+            "contract_end": None if end is None or pd.isna(end) else end.date().isoformat(),
+            "ca": None if pd.isna(row.get("ca")) else float(row["ca"])}
 
 
 def diagnose(data: Dataset, roles: dict[str, Role], settings: dict[str, Any], season: int) -> list[dict[str, Any]]:
@@ -123,6 +124,13 @@ def diagnose(data: Dataset, roles: dict[str, Role], settings: dict[str, Any], se
         starter = _summary(squad.iloc[i], row[i], float(growth.iloc[i])) if i is not None else None
         backup = _summary(squad.iloc[j], row[j], float(growth.iloc[j])) if j is not None else None
         points, reasons = 0.0, []
+        # Doublure meilleure : le poste est jugé avec elle en titulaire, et on conseille d'inverser.
+        swap = bool(starter and backup and backup["score"] + backup["growth"]
+                    >= starter["score"] + starter["growth"] + settings["swap_margin"])
+        if swap:
+            reasons.append(f"{backup['name']} ({backup['score']}) meilleur que {starter['name']} "
+                           f"({starter['score']}) : inverse-les dans le plan")
+            starter, backup = backup, starter
 
         def add(value: float, reason: str) -> None:
             nonlocal points
@@ -147,7 +155,7 @@ def diagnose(data: Dataset, roles: dict[str, Role], settings: dict[str, Any], se
             gap = reference - settings["backup_tolerance"] - backup["score"] - backup["growth"]
             if gap > 0:
                 add(gap * weights["backup_gap"], f"doublure faible ({backup['score']})")
-        result.append({"position": position, "priority": round(points, 1), "reasons": reasons,
+        result.append({"position": position, "priority": round(points, 1), "reasons": reasons, "swap": swap,
                        "starter": starter, "backup": backup,
                        "reference": None if reference is None else round(reference, 1)})
     return sorted(result, key=lambda r: -r["priority"])
@@ -173,6 +181,12 @@ def _candidates(data: Dataset, roles: dict[str, Role], settings: dict[str, Any],
     holder = need["starter"] if strict else need["backup"]
     floor = holder["score"] + settings["min_upgrade"] if holder else (need["reference"] or 0) - (
         0 if strict else settings["backup_tolerance"])
+    if "ca" in df:
+        # Note de rôle flatteuse mais niveau réel trop bas : écarté, sauf espoir au potentiel suffisant.
+        level = holder["ca"] if holder and holder.get("ca") is not None else my_squad(data)["ca"].median()
+        if pd.notna(level):
+            prospect = (df["pa"] >= level) & (df["age"] < settings["growth_zero_age"])
+            df = df[(df["ca"] >= level - settings["ca_tolerance"]) | prospect]
     df["growth"] = growth_bonus(df, settings)
     df["rank"] = df["role_score"] + df["growth"]
     df = df[(df["rank"] >= floor) & (df["role_score"] >= floor - settings["prospect_tolerance"])]
@@ -246,5 +260,6 @@ def recommend(data: Dataset, roles: dict[str, Role], settings: dict[str, Any], *
             "formation": data.formation or DEFAULT_FORMATION, "budget": round(budget),
             "spent": round(spent), "wage_room": None if room is None else round(room),
             "needs": targets,
+            "swaps": [n for n in needs if n["swap"]],
             "later": [n for n in needs if n["priority"] > 0 and n not in targets],
             "ok": [n for n in needs if n["priority"] <= 0]}
