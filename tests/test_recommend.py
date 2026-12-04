@@ -8,7 +8,7 @@ import pytest
 from fm_scout.config import load_config
 from fm_scout.schema import Budget, Dataset, ScoutError
 from fm_scout.scouting.lineup import assign
-from fm_scout.scouting.recommend import _best_plan, diagnose, growth_bonus, recommend
+from fm_scout.scouting.recommend import _best_plan, diagnose, growth_bonus, peer_clubs, recommend
 from fm_scout.scouting.roles import Role
 
 CONFIG = load_config(Path("absent.toml"))
@@ -163,3 +163,15 @@ def test_unknown_budget(data):
     data.budget = None
     with pytest.raises(ScoutError, match="Budget"):
         rec(data)
+
+
+def test_peers_follow_squad_level_not_reputation():
+    rows = [{**player("m", "Moi", ["ST"], 10, rep=8000), "ca": 140.0},
+            {**player("r", "Riche", ["ST"], 10, rep=8000), "ca": 165.0},     # même réputation, bien plus fort
+            {**player("e", "Egal", ["ST"], 10, rep=6000), "ca": 139.0}]      # moins connu, même niveau
+    data = Dataset(pd.DataFrame(rows), my_club="Moi", game_date=date(2026, 6, 1))
+    settings = {**CONFIG.recommend, "peer_clubs": 1}
+    assert peer_clubs(data, settings) == ["Egal"]
+    assert peer_clubs(data, {**settings, "peer_by": "reputation"}) == ["Riche"]
+    assert peer_clubs(Dataset(pd.DataFrame(rows).drop(columns="ca"), my_club="Moi",
+                              game_date=date(2026, 6, 1)), settings) == ["Riche"]  # CA inconnue : réputation

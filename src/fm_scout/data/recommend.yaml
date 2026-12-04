@@ -1,5 +1,9 @@
 # Réglages des recommandations. Tous modifiables.
-peer_clubs: 20          # nombre de clubs de réputation proche servant de référence
+# Référence : clubs dont l'effectif a le niveau le plus proche du tien (CA moyenne de leurs
+# peer_level_players meilleurs joueurs). peer_by: reputation = clubs de réputation proche (plus exigeant).
+peer_by: level
+peer_clubs: 20
+peer_level_players: 11
 weights:                # points de priorité
   no_starter: 40        # personne pour le poste
   no_backup: 15         # pas de doublure

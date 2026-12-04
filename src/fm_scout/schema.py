@@ -33,6 +33,17 @@ class Budget:
 
 
 @dataclass
+class Details:
+    """Fiche joueur complète (save seulement, pour l'interface web)."""
+    profiles: dict[str, dict]       # player_id -> nation, taille, pieds, personnalité, forme, contrat...
+    stats: pd.DataFrame             # saison en cours : une ligne par joueur et type de compétition
+    history: pd.DataFrame           # saisons passées, même colonnes + season_year
+    injuries: pd.DataFrame          # blessures récentes (kind, date, severity, type_name)
+    club_ids: dict[str, int]        # nom du club -> identifiant base (logos)
+    my_club_id: int | None = None
+
+
+@dataclass
 class Dataset:
     players: pd.DataFrame
     my_club: str | None = None
@@ -44,6 +55,7 @@ class Dataset:
     origin: list[str] = field(default_factory=list)
     unmapped_columns: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    details: Details | None = None
 
 
 class ScoutError(Exception):

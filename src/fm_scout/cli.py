@@ -1,5 +1,6 @@
 import argparse
 import json
+import subprocess
 import sys
 from collections.abc import Callable
 from datetime import date
@@ -47,6 +48,12 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("question")
     sub.add_parser("inspect", help="ce qui a été lu et les colonnes non reconnues")
     sub.add_parser("roles", help="rôles disponibles")
+    w = sub.add_parser("web", help="interface web locale (se met à jour à chaque sauvegarde)")
+    w.add_argument("--port", type=int, default=8765)
+    w.add_argument("--no-browser", action="store_true", help="ne pas ouvrir le navigateur")
+    a = sub.add_parser("app", help="créer l'app FM Scout (Dock sur Mac, bureau et menu Démarrer sur Windows)")
+    a.add_argument("--icon", type=Path, help="image de l'icône (PNG, JPG...) ; sinon icône par défaut")
+    a.add_argument("--name", default="FM Scout", help="nom de l'app")
     n = sub.add_parser("needs", help="analyser mon effectif")
     n.add_argument("--months", type=int, default=12, help="horizon des fins de contrat")
     n.add_argument("--json", action="store_true")
@@ -136,6 +143,10 @@ def print_needs(needs: dict[str, Any]) -> None:
         print(f"  {p['contract_end']}  {p['name']} ({p['age']} ans)")
 
 
+_MONTHS = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre",
+           "octobre", "novembre", "décembre")
+
+
 def print_report(report: dict[str, Any], data: Dataset) -> None:
     sym = _SYMBOL[data.currency]
 
@@ -148,6 +159,10 @@ def print_report(report: dict[str, Any], data: Dataset) -> None:
     origin = "plan d'effectif" if report["from_planner"] else "effectif actuel (plan non lu)"
     print(f"{report['club']}, {season}, d'après ton {origin}. Budget {cash(report['budget'])}, "
           f"marge salariale {cash(report['wage_room'])}/sem")
+    if month := report.get("budget_month"):
+        name = _MONTHS[int(month[5:7]) - 1]
+        print(f"(Budget du relevé de fin {name} : la save n'en garde qu'un par mois. "
+              f"Changé depuis ? --budget 12M)")
     for i, n in enumerate(report["needs"], 1):
         print(f"\n{i}. {n['position']} : {', '.join(n['reasons'])}")
         print(f"   titulaire {who(n['starter'])}, doublure {who(n['backup'])}, référence {n['reference']}")
@@ -261,6 +276,20 @@ def run(args: argparse.Namespace) -> None:
         raise ScoutError("--no-llm : utilisez search, needs, compare, inspect ou roles.")
     config = load_config(args.config)
     roles = build_roles(config.roles)
+    if args.command == "app":
+        from fm_scout.web.launcher import install
+        for path in install(args.icon, args.name, args.save):
+            print(f"Créé : {path}")
+        if sys.platform == "darwin":
+            print("Lance-la avec Spotlight ou glisse-la dans ton Dock depuis le Finder.")
+            subprocess.run(["open", "-R", str(path)], check=False)
+        else:
+            print("Clic droit sur le raccourci > Épingler à la barre des tâches, si tu veux.")
+        return
+    if args.command == "web":
+        from fm_scout.web.server import serve
+        serve(config, args.save, args.port, not args.no_browser)
+        return
     if args.command == "roles":
         for role in roles.values():
             print(f"{role.name}: {', '.join(role.positions)}")

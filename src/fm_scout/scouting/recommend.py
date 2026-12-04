@@ -57,15 +57,34 @@ def _cases_used(cases: int, places: int) -> list[int]:
     return [min(k, cases - 1) for k in range(places)]
 
 
-def _reference(data: Dataset, position: str, roles: dict[str, Role], starters: int, peers: int) -> float | None:
-    """Niveau médian des titulaires à ce poste dans les clubs de réputation proche."""
+def club_levels(data: Dataset, settings: dict[str, Any]) -> tuple[pd.Series, str]:
+    """Valeur de chaque club servant à choisir la référence, et sa nature (« level » ou « reputation »)."""
+    df = data.players[data.players["club"] != ""]
+    if settings.get("peer_by", "level") == "level" and "ca" in df and df["ca"].notna().any():
+        size = settings.get("peer_level_players", 11)
+        return df.groupby("club")["ca"].apply(lambda s: s.dropna().nlargest(size).mean()), "level"
+    if "club_reputation" in df:
+        return df.groupby("club")["club_reputation"].first(), "reputation"
+    return pd.Series(dtype=float), "reputation"
+
+
+def peer_clubs(data: Dataset, settings: dict[str, Any]) -> list[str]:
+    """Clubs servant de référence : ceux dont l'effectif a le niveau le plus proche du mien
+    (CA moyenne des `peer_level_players` meilleurs), ou la réputation si `peer_by: reputation`
+    ou si la CA est inconnue."""
+    values, _ = club_levels(data, settings)
+    if data.my_club not in values or pd.isna(values[data.my_club]):
+        return []
+    mine = values[data.my_club]
+    return list((values.drop(data.my_club) - mine).abs().dropna().sort_values(kind="stable").index[:settings["peer_clubs"]])
+
+
+def _reference(data: Dataset, position: str, roles: dict[str, Role], starters: int, peers: list[str]) -> float | None:
+    """Niveau médian, dans les clubs de référence, de leur(s) meilleur(s) joueur(s) à ce poste."""
     df = data.players
-    if "club_reputation" not in df:
+    pool = df[df["club"].isin(peers) & _can_play(df, position)]
+    if pool.empty:
         return None
-    mine = df.loc[df["club"] == data.my_club, "club_reputation"].median()
-    clubs = df[(df["club"] != data.my_club) & (df["club"] != "")].groupby("club")["club_reputation"].first()
-    nearest = (clubs - mine).abs().dropna().sort_values(kind="stable").index[:peers]
-    pool = df[df["club"].isin(nearest) & _can_play(df, position)]
     scores = _scores(pool, position, roles)["role_score"]
     best = [g.dropna().nlargest(starters).mean() for _, g in scores.groupby(pool["club"])]
     value = pd.Series(best, dtype=float).median()
@@ -116,7 +135,8 @@ def diagnose(data: Dataset, roles: dict[str, Role], settings: dict[str, Any], se
     weights = settings["weights"]
     # Le potentiel n'aide que les saisons à venir.
     growth = growth_bonus(squad, settings) * (1.0 if season else 0.0)
-    references = {p: _reference(data, p, roles, formation.count(p), settings["peer_clubs"])
+    peers = peer_clubs(data, settings)
+    references = {p: _reference(data, p, roles, formation.count(p), peers)
                   for p in set(formation)}
     result = []
     for position, row, i, j in zip(formation, matrix, starters, backups):
@@ -230,8 +250,10 @@ def recommend(data: Dataset, roles: dict[str, Role], settings: dict[str, Any], *
     if missing or not data.my_club:
         raise ScoutError("Recommandations impossibles : données manquantes ("
                          f"{', '.join(sorted(missing)) or 'mon club'}). Utilisez la save.")
+    budget_month = None
     if budget is None:
         budget = data.budget.transfer_remaining if data.budget else None
+        budget_month = data.budget.month.isoformat() if data.budget and data.budget.month else None
     if budget is None:
         raise ScoutError("Budget inconnu : précisez --budget.")
     needs = diagnose(data, roles, settings, season)
@@ -257,9 +279,9 @@ def recommend(data: Dataset, roles: dict[str, Role], settings: dict[str, Any], *
     _best_plan(targets, budget, room)
     spent = sum(c["planned_fee"] for n in targets for c in n["candidates"] if c["player_id"] == n["pick"])
     return {"club": data.my_club, "season": season, "from_planner": plan is not None,
-            "formation": data.formation or DEFAULT_FORMATION, "budget": round(budget),
+            "formation": data.formation or DEFAULT_FORMATION, "budget": round(budget), "budget_month": budget_month,
             "spent": round(spent), "wage_room": None if room is None else round(room),
             "needs": targets,
-            "swaps": [n for n in needs if n["swap"]],
+            "swaps": [n for n in needs if n["swap"]], "peers": peer_clubs(data, settings),
             "later": [n for n in needs if n["priority"] > 0 and n not in targets],
             "ok": [n for n in needs if n["priority"] <= 0]}

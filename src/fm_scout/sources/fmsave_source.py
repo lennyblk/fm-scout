@@ -2,6 +2,7 @@
 import shutil
 import tempfile
 import warnings
+from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -9,7 +10,7 @@ from typing import Any
 import pandas as pd
 
 from fm_scout.parsing import fold
-from fm_scout.schema import Budget, Dataset, ScoutError
+from fm_scout.schema import Budget, Dataset, Details, ScoutError
 
 # Attributs que le jeu n'affiche jamais : pas lus.
 _HIDDEN = {"consistency", "dirtiness", "important_matches", "injury_proneness", "versatility"}
@@ -22,6 +23,13 @@ _PLANNER = {1: "GK", 3: "DR", 4: "DC", 5: "DC", 6: "DC", 7: "DL", 8: "WBR", 9: "
 _TACTIC = {0: "GK", 2: "DR", 3: "DL", 4: "DC", 5: "WBR", 6: "WBL", 7: "DM", 8: "MR", 9: "ML", 10: "MC",
            11: "AMR", 12: "AML", 13: "AMC", 14: "ST"}
 _BACKUP = "last save overwrite backup"
+# Stats gardées pour la fiche joueur (le reste des ~60 colonnes de fmsave n'est pas affiché).
+_STATS = ("starts", "substitute_appearances", "minutes", "average_rating", "player_of_the_match", "goals",
+          "assists", "expected_goals", "expected_assists", "shots", "shots_on_target", "passes_attempted",
+          "passes_completed", "progressive_passes", "key_passes", "clear_cut_chances_created", "dribbles",
+          "tackles_attempted", "tackles_completed", "interceptions", "headers_won",
+          "aerial_challenges_attempted", "possession_won", "possession_lost", "distance_km",
+          "yellow_cards", "red_cards", "clean_sheets", "goals_allowed", "expected_goals_prevented")
 
 
 def default_games_dirs() -> list[Path]:
@@ -47,8 +55,9 @@ def find_save(wanted: str | None, folders: list[Path]) -> Path:
 class FmsaveSource:
     def __init__(self, save: str | None, money_rate: float | None = None,
                  currency: str | None = None, show_hidden: bool = False,
-                 folders: list[Path] | None = None):
+                 folders: list[Path] | None = None, details: bool = False):
         self._save = save
+        self._details = details
         self._rate = money_rate
         self._currency = currency
         self._show_hidden = show_hidden
@@ -86,13 +95,18 @@ class FmsaveSource:
         rate = self._rate or 1.0
         managed = list(save.managed_clubs())
         mine = managed[0] if managed else None
-        genders = {c.uid: c.gender.label for c in save.clubs() if c.gender is not None}
+        clubs = list(save.clubs())
+        genders = {c.uid: c.gender.label for c in clubs if c.gender is not None}
         my_gender = genders.get(mine.club_uid) if mine else None
-        rows = []
+        club_ids = {c.uid: c.unique_id for c in clubs if c.unique_id is not None}
+        nations = {n.nation_id: n.database_id for n in save.nations()} if self._details else {}
+        rows, profiles = [], {}
         for p in save.players():
             gender = genders.get(p.club_uid)
             if not p.name or (my_gender and gender and gender != my_gender):
                 continue  # entrée vide, ou football féminin/masculin différent du mien
+            if self._details:
+                profiles[str(p.uid)] = self._profile(p, rate, club_ids, nations)
             row = self._row(p, rate)
             row["loan_from_me"] = bool(mine and p.on_loan and p.loan_parent_club_uid == mine.club_uid)
             row["on_loan"] = bool(p.on_loan)
@@ -117,7 +131,64 @@ class FmsaveSource:
                 data.formation = self._formation(save, mine.club_uid, data)
             except fmsave.FmsaveError as e:
                 data.warnings.append(f"Plan d'effectif ou tactique illisible : {e}")
+        if self._details:
+            data.details = Details(
+                profiles, *self._season_tables(save, fmsave, data, club_ids),
+                club_ids={c.name: club_ids[c.uid] for c in clubs if c.name and c.uid in club_ids},
+                my_club_id=club_ids.get(mine.club_uid) if mine else None)
         return data
+
+    @staticmethod
+    def _profile(p: Any, rate: float, club_ids: dict[int, int], nations: dict[int, int]) -> dict[str, Any]:
+        contract = p.contract
+        clauses = []
+        if contract is not None:
+            for c in contract.clauses:
+                label = getattr(c.kind.label, "name", "")
+                if "RELEASE" in label and c.value:
+                    clauses.append({"kind": label.lower(), "value": c.value * rate})
+        loan_parent = club_ids.get(p.loan_parent_club_uid) if p.loan_parent_club_uid else None
+        return {
+            "nation": nations.get(p.nation_id), "nations2": [nations.get(n) for n in p.second_nation_ids],
+            "height": p.height_cm, "left_foot": p.left_foot, "right_foot": p.right_foot,
+            "club_id": club_ids.get(p.club_uid), "reputation": p.reputation.current if p.reputation else None,
+            "personality": asdict(p.personality) if p.personality else None,
+            "condition": None if p.raw_condition is None else round(p.raw_condition / 100),
+            "sharpness": None if p.raw_match_sharpness is None else round(p.raw_match_sharpness / 100),
+            "natural": ["ST" if c == "STC" else c for c in p.natural_positions],
+            "accomplished": ["ST" if c == "STC" else c for c in p.accomplished_positions],
+            "position_ratings": asdict(p.positions) if p.positions else None,
+            "squad_status": getattr(contract.squad_status.label, "name", "").lower() if contract and contract.squad_status else None,
+            "contract_start": contract.start.isoformat() if contract and contract.start else None,
+            "joined": p.club_join_date.isoformat() if p.club_join_date else None,
+            "release_clauses": clauses,
+            "loan_parent": p.loan_parent_club_name, "loan_parent_id": loan_parent,
+            "loan_end": p.loan_end.isoformat() if p.loan_end else None,
+            "home_grown": list(p.home_grown_club_names or ()),
+        }
+
+    @staticmethod
+    def _season_tables(save: Any, fmsave: Any, data: Dataset,
+                       club_ids: dict[int, int]) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+        def rows(reader: str, extra: tuple[str, ...] = ()) -> pd.DataFrame:
+            try:
+                records = getattr(save, reader)()
+            except fmsave.FmsaveError as e:
+                data.warnings.append(f"{reader} illisible : {e}")
+                return pd.DataFrame(columns=["player_id", "kind", "club_id", "club", *_STATS, *extra])
+            out = [{"player_id": str(r.player_uid), "kind": r.kind.value, "club_id": club_ids.get(r.club_uid),
+                    "club": r.club_name, **{k: getattr(r, k) for k in (*_STATS, *extra)}} for r in records]
+            return pd.DataFrame(out)
+        stats, history = rows("player_season_stats"), rows("player_season_history", ("season_year",))
+        try:
+            injuries = pd.DataFrame([{"player_id": str(r.player_uid), "kind": r.kind.value,
+                                      "date": r.date, "type_name": r.type_name,
+                                      "severity": getattr(r.severity.label, "name", "").lower() if r.severity else None}
+                                     for r in save.injuries()])
+        except fmsave.FmsaveError as e:
+            data.warnings.append(f"Blessures illisibles : {e}")
+            injuries = pd.DataFrame(columns=["player_id", "kind", "date", "type_name", "severity"])
+        return stats, history, injuries
 
     def _row(self, p: Any, rate: float) -> dict[str, Any]:
         contract = p.contract
