@@ -25,7 +25,7 @@ def run_hidden() -> None:
     log = open(LOG, "a", encoding="utf-8", buffering=1)  # noqa: SIM115 : ouvert pour toute la vie du serveur
     sys.stdout = sys.stderr = log
     from fm_scout.cli import main
-    sys.argv = ["fm-scout", *sys.argv[1:], "web"]
+    sys.argv = ["fm-scout", *sys.argv[1:], "web", "--window"]
     sys.exit(main())
 
 
@@ -91,7 +91,19 @@ def _install_mac(image, name: str, project: Path, save: str | None) -> Path:  # 
     }))
     script = macos / "fm-scout"
     extra = f" --save {shlex.quote(save)}" if save else ""
-    script.write_text(f'#!/bin/bash\ncd "{project}"\nexec "{sys.executable}" -m fm_scout.web.launcher{extra}\n')
+    command = f'exec "{sys.executable}" -m fm_scout.web.launcher{extra}'
+    # Python « framework » (python.org, Homebrew) : on copie son exécutable d'app dans le bundle pour que
+    # macOS rattache la fenêtre à FM Scout (une seule icône dans le Dock) et non à « Python ».
+    gui = Path(sys.base_prefix) / "Resources" / "Python.app" / "Contents" / "MacOS" / "Python"
+    if gui.is_file():
+        shutil.copy2(gui, macos / "python")
+        subprocess.run(["codesign", "--force", "-s", "-", str(macos / "python")], check=False, capture_output=True)
+        sites = [p for p in sys.path if p.endswith("site-packages") and p.startswith(sys.prefix)]
+        boot = "import site,sys; " + "; ".join(f"site.addsitedir({p!r})" for p in sites) + \
+               "; from fm_scout.web.launcher import run_hidden; run_hidden()"
+        command = f'exec "$(dirname "$0")/python" -c {shlex.quote(boot)}{extra}'
+    script.write_text(f'#!/bin/bash\nexport FM_SCOUT_ICON="$(cd "$(dirname "$0")/../Resources" && pwd)/icon.icns"\n'
+                      f'cd "{project}"\n{command}\n')
     script.chmod(0o755)
     lsregister = Path("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework"
                       "/Support/lsregister")

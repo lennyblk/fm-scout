@@ -35,8 +35,8 @@ L'app va dans `/Applications`, se lance par Spotlight ou le Dock. Journal : `~/.
 
 ## À savoir
 
-- Clic sur l'app = page ouverte dans le navigateur. Se recharge à chaque save.
-- Arrêter : bouton en bas à gauche de la page.
+- Mac : fenêtre à part, la fermer quitte FM Scout. Windows : fenêtre Edge sans barre d'adresse, arrêter avec le bouton en bas à gauche.
+- Se recharge à chaque save.
 - Scout IA : Ollama doit tourner.
 - Plan d'effectif : seul l'onglet saison en cours compte.
 - Budget : la save garde un relevé par mois, le corriger dans la page si besoin.

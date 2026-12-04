@@ -51,6 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
     w = sub.add_parser("web", help="interface web locale (se met à jour à chaque sauvegarde)")
     w.add_argument("--port", type=int, default=8765)
     w.add_argument("--no-browser", action="store_true", help="ne pas ouvrir le navigateur")
+    w.add_argument("--window", action="store_true", help="fenêtre d'app plutôt que le navigateur")
     a = sub.add_parser("app", help="créer l'app FM Scout (Dock sur Mac, bureau et menu Démarrer sur Windows)")
     a.add_argument("--icon", type=Path, help="image de l'icône (PNG, JPG...) ; sinon icône par défaut")
     a.add_argument("--name", default="FM Scout", help="nom de l'app")
@@ -288,7 +289,7 @@ def run(args: argparse.Namespace) -> None:
         return
     if args.command == "web":
         from fm_scout.web.server import serve
-        serve(config, args.save, args.port, not args.no_browser)
+        serve(config, args.save, args.port, not args.no_browser, args.window)
         return
     if args.command == "roles":
         for role in roles.values():

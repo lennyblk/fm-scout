@@ -134,15 +134,76 @@ def _busy(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
-def serve(config: Config, save: str | None, port: int = 8765, open_browser: bool = True) -> None:
+def _open_app_window(url: str) -> None:
+    """Sans fenêtre native : page en mode app (sans barre d'adresse) si Edge ou Chrome est là."""
+    import shutil
+    import subprocess
+    import sys
+    candidates = []
+    if sys.platform == "win32":
+        candidates = [shutil.which("msedge"), r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                      r"C:\Program Files\Google\Chrome\Application\chrome.exe"]
+    elif sys.platform == "darwin":
+        candidates = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                      "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]
+    for exe in candidates:
+        if exe and Path(exe).exists():
+            subprocess.Popen([exe, f"--app={url}", "--window-size=1440,900"])
+            return
+    webbrowser.open(url)
+
+
+def _native_window(url: str, on_ready: Any = None) -> bool:
+    """Fenêtre native FM Scout (pywebview). Bloque jusqu'à sa fermeture ; False si indisponible."""
+    try:
+        import webview
+    except ImportError:
+        return False
+    import os
+    import sys
+    if sys.platform == "darwin":  # nom et icône de l'app dans le Dock et la barre de menus
+        try:
+            from AppKit import NSApplication, NSImage
+            from Foundation import NSBundle
+            info = NSBundle.mainBundle().infoDictionary()
+            info["CFBundleName"] = "FM Scout"
+            icon = os.environ.get("FM_SCOUT_ICON")
+            if icon and Path(icon).exists():
+                NSApplication.sharedApplication().setApplicationIconImage_(NSImage.alloc().initWithContentsOfFile_(icon))
+        except Exception:  # noqa: BLE001 : purement cosmétique
+            pass
+    storage = Path.home() / ".fm-scout" / "webview"
+    storage.mkdir(parents=True, exist_ok=True)
+    webview.create_window("FM Scout", url, width=1440, height=900, min_size=(1000, 640),
+                          background_color="#0b0b0c", text_select=True)
+    try:
+        webview.start(on_ready, private_mode=False, storage_path=str(storage))  # garde budget et thème
+    except Exception:  # noqa: BLE001 : moteur web absent (ex. Windows sans WebView2)
+        return False
+    return True
+
+
+def _close_windows() -> None:
+    try:
+        import webview
+        for window in list(webview.windows):
+            window.destroy()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def serve(config: Config, save: str | None, port: int = 8765, open_browser: bool = True,
+          window: bool = False) -> None:
     try:
         import uvicorn
     except ImportError as e:
         raise ScoutError('Interface web absente : pip install -e ".[web]"') from e
     url = f"http://127.0.0.1:{port}"
-    if _busy(port):  # déjà lancé (double-clic deux fois) : on rouvre juste la page
-        print(f"FM Scout tourne déjà : {url}")
-        if open_browser:
+    if _busy(port):  # déjà lancé : on rouvre juste la page
+        print(f"FM Scout tourne déjà : {url}", flush=True)
+        if window:
+            _native_window(url) or _open_app_window(url)
+        elif open_browser:
             webbrowser.open(url)
         return
     state = AppState(config, save)
@@ -152,9 +213,24 @@ def serve(config: Config, save: str | None, port: int = 8765, open_browser: bool
 
     def stop() -> None:
         server.should_exit = True
+        _close_windows()
     app = create_app(state, graphics, stop)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     print(f"FM Scout : {url}  (Ctrl+C pour arrêter)", flush=True)
+    if window:
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        for _ in range(100):  # le serveur répond en moins d'une seconde
+            if server.started:
+                break
+            threading.Event().wait(0.1)
+        if _native_window(url):  # fermer la fenêtre = quitter FM Scout
+            server.should_exit = True
+            thread.join(5)
+            return
+        _open_app_window(url)
+        thread.join()
+        return
     if open_browser:
         threading.Timer(1.0, webbrowser.open, args=(url,)).start()
     server.run()
