@@ -39,7 +39,7 @@ class Dataset:
     game_date: date | None = None
     currency: str | None = None
     budget: Budget | None = None
-    plan: dict[int, dict[str, list[str]]] | None = None  # saison -> poste -> player_id
+    plan: dict[int, dict[str, list[list[str]]]] | None = None  # saison -> poste -> cases -> player_id (ordre du plan)
     formation: list[str] | None = None  # 11 postes de la tactique
     origin: list[str] = field(default_factory=list)
     unmapped_columns: list[str] = field(default_factory=list)

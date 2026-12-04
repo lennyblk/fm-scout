@@ -144,12 +144,15 @@ class FmsaveSource:
         return row
 
     @staticmethod
-    def _plan(save: Any) -> dict[int, dict[str, list[str]]] | None:
-        plan: dict[int, dict[str, list[str]]] = {}
+    def _plan(save: Any) -> dict[int, dict[str, list[list[str]]]] | None:
+        """Saison -> poste -> une liste par case (ordre des cases), joueurs dans l'ordre du plan."""
+        cases: dict[int, dict[str, dict[int, list[str]]]] = {}
         for slot in save.squad_planner():
             if position := _PLANNER.get(slot.slot):
-                ids = plan.setdefault(slot.season_offset, {}).setdefault(position, [])
-                ids += [str(u) for u in slot.player_uids if u is not None and str(u) not in ids]
+                uids = [str(u) for u in slot.player_uids if u is not None]
+                cases.setdefault(slot.season_offset, {}).setdefault(position, {})[slot.slot] = list(dict.fromkeys(uids))
+        plan = {season: {position: [found[n] for n in sorted(found)] for position, found in positions.items()}
+                for season, positions in cases.items()}
         return plan or None
 
     @staticmethod

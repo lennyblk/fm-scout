@@ -62,7 +62,7 @@ class NeedsArgs(_Args):
 
 
 class RecommendArgs(_Args):
-    season: int = Field(1, ge=0, le=2, description="0 saison en cours, 1 prochaine, 2 suivante")
+    season: int = Field(0, ge=0, le=2, description="0 saison en cours (défaut), 1 prochaine, 2 suivante")
     budget: Money | None = Field(None, description="Seulement si l'utilisateur donne un budget")
 
 

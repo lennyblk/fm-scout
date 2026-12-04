@@ -76,7 +76,7 @@ ollama create fm-scout -f Modelfile
 - Seuls `ask` et la discussion utilisent l'IA.
 - `--save ajax` prend la save la plus récente dont le nom contient « ajax ». Sans `--save`, la plus
   récente de toutes. Un chemin complet marche aussi.
-- Saisons de `recommend` : 0 en cours, 1 prochaine (défaut), 2 suivante.
+- Saisons de `recommend` : 0 en cours (défaut), 1 prochaine, 2 suivante.
 - `search --max-wage` : par semaine, ou `80K/mois`.
 
 ## Réglages

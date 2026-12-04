@@ -51,7 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
     n.add_argument("--months", type=int, default=12, help="horizon des fins de contrat")
     n.add_argument("--json", action="store_true")
     r = sub.add_parser("recommend", help="quels postes renforcer, et avec qui")
-    r.add_argument("--season", type=int, choices=(0, 1, 2), default=1, help="0 en cours, 1 prochaine, 2 suivante")
+    r.add_argument("--season", type=int, choices=(0, 1, 2), default=0, help="0 en cours (défaut), 1 prochaine, 2 suivante")
     r.add_argument("--budget", type=_fee, help="défaut : budget transferts de la partie")
     r.add_argument("--json", action="store_true")
     c = sub.add_parser("compare", help="comparer des joueurs (noms ou identifiants)")

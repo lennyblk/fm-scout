@@ -38,3 +38,16 @@ def test_unreadable_save_is_a_clear_error(games):
     pytest.importorskip("fmsave")
     with pytest.raises(ScoutError, match="fmsave ne peut pas lire"):
         FmsaveSource("ajax", folders=[games]).load()
+
+
+def test_plan_keeps_planner_order():
+    from types import SimpleNamespace as NS
+
+    from fm_scout.sources.fmsave_source import FmsaveSource
+    slots = [NS(season_offset=1, slot=4, player_uids=(1, 2, 3)),   # DC
+             NS(season_offset=1, slot=6, player_uids=(2, 1, None, 3)),
+             NS(season_offset=1, slot=24, player_uids=(7, 8)),      # ST
+             NS(season_offset=1, slot=25, player_uids=(8, 7)),
+             NS(season_offset=1, slot=26, player_uids=(7, 8))]
+    plan = FmsaveSource._plan(NS(squad_planner=lambda: slots))
+    assert plan == {1: {"DC": [["1", "2", "3"], ["2", "1", "3"]], "ST": [["7", "8"], ["8", "7"], ["7", "8"]]}}

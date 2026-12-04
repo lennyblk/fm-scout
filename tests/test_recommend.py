@@ -83,15 +83,31 @@ def test_plan_spreads_budget_instead_of_one_star():
 
 
 def test_planner_defines_squad(data):
-    data.plan = {1: {"GK": ["g1", "g2"], "ST": ["s2"]}}
+    data.plan = {0: {"GK": [["g1", "g2"]], "ST": [["s2"]]}}
     r = rec(data)
     need = next(n for n in r["needs"] if n["position"] == "ST")
     assert r["from_planner"] and need["starter"]["player_id"] == "s2" and need["backup"] is None
     assert "pas de doublure" in need["reasons"]
 
 
+def test_planner_order_beats_score(data):
+    data.plan = {1: {"GK": [["g2", "g1"]], "ST": [["s2", "s1"]]}}  # moins bons placés en premier
+    needs = {n["position"]: n for n in diagnose(data, ROLES, CONFIG.recommend, 1)}
+    assert [needs[p]["starter"]["player_id"] for p in ("GK", "ST")] == ["g2", "s2"]
+    assert [needs[p]["backup"]["player_id"] for p in ("GK", "ST")] == ["g1", "s1"]
+
+
+def test_planner_cases_follow_tactic_places(data):
+    # 2 BU sur 3 cases : droite (case 1) et gauche (case 3), comme les DC de FM ; l'axe est ignoré.
+    data.formation = ["ST", "ST"]
+    data.plan = {1: {"ST": [["s2", "s1"], ["s1", "s2"], ["s1", "bon"]]}}
+    needs = diagnose(data, ROLES, CONFIG.recommend, 1)
+    assert [n["starter"]["player_id"] for n in sorted(needs, key=lambda n: n["starter"]["player_id"])] == ["s1", "s2"]
+    assert {n["backup"]["player_id"] for n in needs if n["backup"]} == {"bon"}
+
+
 def test_future_signing_not_recommended(data):
-    data.plan = {1: {"GK": ["g1", "g2"], "ST": ["s1"]}, 2: {"ST": ["bon"]}}
+    data.plan = {0: {"GK": [["g1", "g2"]], "ST": [["s1"]]}, 1: {"ST": [["bon"]]}}
     need = next(n for n in rec(data)["needs"] if n["position"] == "ST")
     assert "bon" not in [c["player_id"] for c in need["candidates"]]
 
