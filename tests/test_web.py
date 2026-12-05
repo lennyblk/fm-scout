@@ -125,3 +125,8 @@ def test_units_page_data(client):
     body = api.get("/api/units").json()
     assert {"by", "me", "peers", "positions", "settings", "weights"} <= set(body)
     assert body["weights"]["no_starter"] == 40
+
+
+def test_budget_without_unit_means_millions(client):
+    api, _ = client
+    assert api.get("/api/recommend?budget=11,4").json()["budget"] == 11_400_000

@@ -59,6 +59,8 @@ def create_app(state: AppState, graphics: GraphicsIndex, stop: Any = None) -> An
     @app.get("/api/recommend")
     def recommend(budget: str | None = None, season: int = 0) -> Any:
         data, amount = state.require(), money(budget)
+        if amount is not None and amount < 1000:  # « 11,4 » veut dire 11,4 M€, pas 11,40 €
+            amount *= 1e6
         return state.cached(("reco", amount, season), lambda: views.recommend_view(
             data, state.roles, state.config.recommend, season=season, budget=amount))
 

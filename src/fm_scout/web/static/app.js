@@ -172,9 +172,10 @@ async function pageReco() {
   const data = await cached(`/api/recommend?season=${season}&budget=${encodeURIComponent(budget)}`);
   const st = app.status;
 
-  const input = h("input", { class: "input", id: "budget", placeholder: `${money(st.budget)} (save)`, value: budget, style: { width: "150px" } });
+  const input = h("input", { class: "input", id: "budget", placeholder: `${money(st.budget)} (save) · ex. 11,4M`, value: budget, style: { width: "190px" } });
   const apply = () => { localStorage.setItem("budget", input.value.trim()); render(); };
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") apply(); });
+  input.addEventListener("change", () => { if (input.value.trim() !== budget) apply(); });  // sans devoir cliquer OK
 
   const spentPct = data.budget ? data.spent / data.budget : 0;
   const budgetNote = budget ? "Saisi à la main" : data.budget_month ? `Relevé de fin ${monthName(data.budget_month)} : la save n'en garde qu'un par mois` : "";
