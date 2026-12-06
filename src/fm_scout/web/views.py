@@ -6,7 +6,7 @@ from typing import Any
 import pandas as pd
 
 from fm_scout.schema import Dataset, ScoutError
-from fm_scout.scouting.recommend import DEFAULT_FORMATION, club_levels, diagnose, peer_clubs, recommend
+from fm_scout.scouting.recommend import DEFAULT_FORMATION, club_levels, diagnose, peer_clubs, place_roles, recommend
 from fm_scout.scouting.roles import Role, role_scores
 from fm_scout.scouting.search import search_players
 from fm_scout.scouting.squad import my_squad
@@ -149,14 +149,14 @@ def squad_view(data: Dataset, roles: dict[str, Role], settings: dict[str, Any]) 
     # diagnose trie par priorité : on remet les places dans l'ordre de la tactique.
     slots: list[dict[str, Any] | None] = []
     remaining = list(lineup)
-    for position in formation:
-        match = next((n for n in remaining if n["position"] == position), None)
+    for position, place in zip(formation, place_roles(data, roles)):
+        match = next((n for n in remaining if n["position"] == position and n.get("roles", []) == place), None)
         if match:
             remaining.remove(match)
         slots.append(match)
     return clean({"players": players, "formation": formation, "lineup": [
         {"position": p, "starter": s and s["starter"], "backup": s and s["backup"],
-         "reference": s and s["reference"]} for p, s in zip(formation, slots)]})
+         "reference": s and s["reference"], "roles": (s and s.get("roles")) or []} for p, s in zip(formation, slots)]})
 
 
 def recommend_view(data: Dataset, roles: dict[str, Role], settings: dict[str, Any], *,
@@ -199,10 +199,11 @@ def units_view(data: Dataset, roles: dict[str, Role], settings: dict[str, Any]) 
         places = diagnose(data, roles, settings, 0)
     except ScoutError:
         places = []
-    positions: dict[str, dict[str, Any]] = {}
+    positions: dict[Any, dict[str, Any]] = {}
     for place in places:
-        entry = positions.setdefault(place["position"], {"position": place["position"], "reference": place["reference"],
-                                                         "starters": []})
+        key = (place["position"], tuple(place.get("roles") or []))
+        entry = positions.setdefault(key, {"position": place["position"], "roles": list(key[1]),
+                                           "reference": place["reference"], "starters": []})
         if place["starter"]:
             entry["starters"].append(place["starter"])
     order = data.formation or DEFAULT_FORMATION

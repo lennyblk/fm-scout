@@ -97,11 +97,21 @@ def test_planner_order_beats_score(data):
     assert (need["starter"]["player_id"], need["backup"]["player_id"], need["swap"]) == ("s1", "s2", False)
 
 
+def test_backup_can_serve_two_places():
+    rows = [player("a", "Moi", ["ST"], 15), player("b", "Moi", ["ST"], 14), player("c", "Moi", ["ST"], 13)]
+    data = Dataset(pd.DataFrame(rows), my_club="Moi", game_date=date(2026, 6, 1), formation=["ST", "ST"],
+                   plan={0: {"ST": [["a", "c"], [], ["b", "c"]]}})
+    places = diagnose(data, ROLES, CONFIG.recommend, 0)
+    assert sorted(n["starter"]["player_id"] for n in places) == ["a", "b"]
+    assert [n["backup"]["player_id"] for n in places] == ["c", "c"]
+
+
 def test_better_backup_is_swapped(data):
     data.plan = {0: {"GK": [["g2", "g1"]], "ST": [["s1", "s2"]]}}  # g1 (16) doublure de g2 (15)
     r = rec(data)
     gk = next(n for n in r["needs"] + r["later"] + r["ok"] if n["position"] == "GK")
-    assert gk["swap"] and gk["starter"]["player_id"] == "g1" and gk["backup"]["player_id"] == "g2"
+    assert gk["swap"] and gk["starter"]["player_id"] == "g2" and gk["backup"]["player_id"] == "g1"  # ordre du plan
+    assert gk["best"]["player_id"] == "g1"  # jugé avec le meilleur
     assert "inverse-les" in gk["reasons"][0]
     assert [n["position"] for n in r["swaps"]] == ["GK"]
 
@@ -175,3 +185,14 @@ def test_peers_follow_squad_level_not_reputation():
     assert peer_clubs(data, {**settings, "peer_by": "reputation"}) == ["Riche"]
     assert peer_clubs(Dataset(pd.DataFrame(rows).drop(columns="ca"), my_club="Moi",
                               game_date=date(2026, 6, 1)), settings) == ["Riche"]  # CA inconnue : réputation
+
+
+def test_each_place_uses_its_tactic_role():
+    roles = {"sentinelle": Role("sentinelle", ["DM"], {"tackling": 1}),
+             "meneur_recule": Role("meneur_recule", ["DM"], {"passing": 1})}
+    rows = [{**player("def", "Moi", ["DM"], 10), "tackling": 18.0, "passing": 8.0},
+            {**player("pas", "Moi", ["DM"], 10), "tackling": 8.0, "passing": 18.0}]
+    data = Dataset(pd.DataFrame(rows), my_club="Moi", game_date=date(2026, 6, 1), formation=["DM", "DM"],
+                   tactic_roles=[["Deep-Lying Playmaker"], ["Defensive Midfielder"]])
+    places = {tuple(n["roles"]): n["starter"]["name"] for n in diagnose(data, roles, CONFIG.recommend, 0)}
+    assert places == {("meneur_recule",): "Jpas", ("sentinelle",): "Jdef"}

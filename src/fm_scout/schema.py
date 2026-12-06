@@ -52,6 +52,7 @@ class Dataset:
     budget: Budget | None = None
     plan: dict[int, dict[str, list[list[str]]]] | None = None  # saison -> poste -> cases -> player_id (ordre du plan)
     formation: list[str] | None = None  # 11 postes de la tactique
+    tactic_roles: list[list[str]] | None = None  # rôles FM (anglais) de chaque place : avec et sans ballon
     origin: list[str] = field(default_factory=list)
     unmapped_columns: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)

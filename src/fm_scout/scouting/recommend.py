@@ -6,7 +6,7 @@ import pandas as pd
 
 from fm_scout.schema import Dataset, ScoutError
 from fm_scout.scouting.lineup import assign
-from fm_scout.scouting.roles import Role, best_role_scores
+from fm_scout.scouting.roles import Role, best_role_scores, mean_role_scores, tactic_roles
 from fm_scout.scouting.search import add_fee, to_record
 from fm_scout.scouting.squad import my_squad
 
@@ -30,8 +30,19 @@ def growth_bonus(players: pd.DataFrame, settings: dict[str, Any]) -> pd.Series:
     return ((players["pa"] - players["ca"]).clip(lower=0) * young * settings["growth_weight"]).fillna(0.0)
 
 
-def _scores(players: pd.DataFrame, position: str, roles: dict[str, Role]) -> pd.DataFrame:
+def _scores(players: pd.DataFrame, position: str, roles: dict[str, Role], place: list[str] | None = None) -> pd.DataFrame:
+    """Note au poste. place = rôles de la place dans ta tactique : moyenne de ces rôles ;
+    sinon (rôle inconnu) meilleur rôle du joueur au poste."""
+    if place:
+        return mean_role_scores(players, [roles[r] for r in place])
     return best_role_scores(players, [r for r in roles.values() if position in r.positions])
+
+
+def place_roles(data: Dataset, roles: dict[str, Role]) -> list[list[str]]:
+    """Pour chaque place de la tactique, ses rôles de roles.yaml (vide si inconnus)."""
+    formation = data.formation or DEFAULT_FORMATION
+    raw = data.tactic_roles if data.tactic_roles and len(data.tactic_roles) == len(formation) else [[]] * len(formation)
+    return [[r.name for r in tactic_roles(names, position, roles)] for names, position in zip(raw, formation)]
 
 
 def _plan_ids(plan: dict[str, list[list[str]]]) -> set[str]:
@@ -79,13 +90,14 @@ def peer_clubs(data: Dataset, settings: dict[str, Any]) -> list[str]:
     return list((values.drop(data.my_club) - mine).abs().dropna().sort_values(kind="stable").index[:settings["peer_clubs"]])
 
 
-def _reference(data: Dataset, position: str, roles: dict[str, Role], starters: int, peers: list[str]) -> float | None:
+def _reference(data: Dataset, position: str, roles: dict[str, Role], starters: int, peers: list[str],
+               place: list[str] | None = None) -> float | None:
     """Niveau médian, dans les clubs de référence, de leur(s) meilleur(s) joueur(s) à ce poste."""
     df = data.players
     pool = df[df["club"].isin(peers) & _can_play(df, position)]
     if pool.empty:
         return None
-    scores = _scores(pool, position, roles)["role_score"]
+    scores = _scores(pool, position, roles, place)["role_score"]
     best = [g.dropna().nlargest(starters).mean() for _, g in scores.groupby(pool["club"])]
     value = pd.Series(best, dtype=float).median()
     return None if pd.isna(value) else float(value)
@@ -107,7 +119,9 @@ def diagnose(data: Dataset, roles: dict[str, Role], settings: dict[str, Any], se
     if squad.empty:
         raise ScoutError("Aucun joueur dans le plan d'effectif pour cette saison.")
     formation = data.formation or DEFAULT_FORMATION
-    scores = {p: _scores(squad, p, roles)["role_score"] for p in set(formation)}
+    places = place_roles(data, roles)
+    keys = [(p, tuple(r)) for p, r in zip(formation, places)]  # même poste et mêmes rôles = même note
+    scores = {k: _scores(squad, k[0], roles, list(k[1]))["role_score"] for k in set(keys)}
     # Ordre de chaque place : sa case du plan (1er = titulaire voulu), sinon tout joueur du poste.
     orders: list[list[str] | None] = [None] * len(formation)
     if plan is not None:
@@ -119,34 +133,40 @@ def diagnose(data: Dataset, roles: dict[str, Role], settings: dict[str, Any], se
     # Avec un plan, l'ordre du plan prime ; le score ne départage que les égalités.
     matrix: list[list[float | None]] = []
     choice: list[list[float | None]] = []
-    for position, order in zip(formation, orders):
+    for position, key, order in zip(formation, keys, orders):
         if order is None:
             ranks = [0 if ok else None for ok in _can_play(squad, position)]
         else:
             rank = {pid: r for r, pid in enumerate(order)}
             ranks = [rank.get(pid) for pid in squad["player_id"]]
-        row = [float(s) if r is not None and pd.notna(s) else None for s, r in zip(scores[position], ranks)]
+        row = [float(s) if r is not None and pd.notna(s) else None for s, r in zip(scores[key], ranks)]
         matrix.append(row)
         choice.append([None if s is None else s - RANK_WEIGHT * r for s, r in zip(row, ranks)])
     starters = assign(choice)
     taken = {i for i in starters if i is not None}
     backups = assign([[None if j in taken else s for j, s in enumerate(row)] for row in choice])
+    # Avec un plan, la doublure est le suivant de la case, même s'il est aussi doublure ailleurs (comme dans FM).
+    for k, (order, row) in enumerate(zip(orders, choice)):
+        if order is not None:
+            free = [(s, j) for j, s in enumerate(row) if s is not None and j not in taken]
+            backups[k] = max(free)[1] if free else None
 
     weights = settings["weights"]
     # Le potentiel n'aide que les saisons à venir.
     growth = growth_bonus(squad, settings) * (1.0 if season else 0.0)
     peers = peer_clubs(data, settings)
-    references = {p: _reference(data, p, roles, formation.count(p), peers)
-                  for p in set(formation)}
+    references = {k: _reference(data, k[0], roles, keys.count(k), peers, list(k[1])) for k in set(keys)}
     result = []
-    for position, row, i, j in zip(formation, matrix, starters, backups):
-        reference = references[position]
+    for position, key, row, i, j in zip(formation, keys, matrix, starters, backups):
+        reference = references[key]
         starter = _summary(squad.iloc[i], row[i], float(growth.iloc[i])) if i is not None else None
         backup = _summary(squad.iloc[j], row[j], float(growth.iloc[j])) if j is not None else None
         points, reasons = 0.0, []
-        # Doublure meilleure : le poste est jugé avec elle en titulaire, et on conseille d'inverser.
+        # Doublure meilleure : on conseille d'inverser, et le poste est jugé avec elle en titulaire.
+        # starter/backup restent dans l'ordre de ton plan ; best/second servent au jugement.
         swap = bool(starter and backup and backup["score"] + backup["growth"]
                     >= starter["score"] + starter["growth"] + settings["swap_margin"])
+        planned_starter, planned_backup = starter, backup
         if swap:
             reasons.append(f"{backup['name']} ({backup['score']}) meilleur que {starter['name']} "
                            f"({starter['score']}) : inverse-les dans le plan")
@@ -175,8 +195,8 @@ def diagnose(data: Dataset, roles: dict[str, Role], settings: dict[str, Any], se
             gap = reference - settings["backup_tolerance"] - backup["score"] - backup["growth"]
             if gap > 0:
                 add(gap * weights["backup_gap"], f"doublure faible ({backup['score']})")
-        result.append({"position": position, "priority": round(points, 1), "reasons": reasons, "swap": swap,
-                       "starter": starter, "backup": backup,
+        result.append({"position": position, "roles": list(key[1]), "priority": round(points, 1), "reasons": reasons, "swap": swap,
+                       "starter": planned_starter, "backup": planned_backup, "best": starter, "second": backup,
                        "reference": None if reference is None else round(reference, 1)})
     return sorted(result, key=lambda r: -r["priority"])
 
@@ -196,9 +216,9 @@ def _candidates(data: Dataset, roles: dict[str, Role], settings: dict[str, Any],
     df = add_fee(df)
     df["planned_fee"] = df["fee_max"] * settings["fee_margin"]
     df = df[df["planned_fee"] <= budget]
-    df = df.join(_scores(df, need["position"], roles))
+    df = df.join(_scores(df, need["position"], roles, need.get("roles")))
     # strict : mieux que le titulaire ; sinon mieux que la doublure.
-    holder = need["starter"] if strict else need["backup"]
+    holder = need["best"] if strict else need["second"]
     floor = holder["score"] + settings["min_upgrade"] if holder else (need["reference"] or 0) - (
         0 if strict else settings["backup_tolerance"])
     if "ca" in df:
@@ -218,8 +238,8 @@ def _candidates(data: Dataset, roles: dict[str, Role], settings: dict[str, Any],
         record["upgrade"] = round(float(row["role_score"]) - (holder["score"] if holder else 0), 1) if holder else None
         record["growth"] = round(float(row["growth"]), 1)
         record["for"] = "titulaire" if strict else "doublure"
-        best = roles[row["role"]].weights
-        record["attributes"] = {a: float(row[a]) for a in best if a in row and pd.notna(row[a])}
+        keys = dict.fromkeys(a for r in (need.get("roles") or [row["role"]]) for a in roles[r].weights)
+        record["attributes"] = {a: float(row[a]) for a in keys if a in row and pd.notna(row[a])}
         records.append(record)
     return records
 

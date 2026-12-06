@@ -201,9 +201,10 @@ async function pageReco() {
     view.append(h("div", { class: "callout", role: "note" }, h("span", { class: "icon", "aria-hidden": "true" }, "!"),
       h("div", {}, h("strong", {}, "À inverser dans ton plan : ta doublure est meilleure que ton titulaire"),
         h("ul", {}, data.swaps.map((n) => h("li", {}, chip(posFr(n.position), "pos"), " ",
-          h("a", { class: "name-link", href: playerHref(n.starter.player_id) }, h("strong", {}, n.starter.name)),
-          ` (${num(n.starter.score, 1)}) devant `,
-          h("a", { class: "name-link", href: playerHref(n.backup.player_id) }, n.backup.name), ` (${num(n.backup.score, 1)})`))),
+          ` ${placeRoles(n.roles)} : mets `,
+          h("a", { class: "name-link", href: playerHref(n.backup.player_id) }, h("strong", {}, n.backup.name)),
+          ` (${num(n.backup.score, 1)}, ta doublure) devant `,
+          h("a", { class: "name-link", href: playerHref(n.starter.player_id) }, n.starter.name), ` (${num(n.starter.score, 1)}, ton n°1)`))),
         h("div", { class: "muted", style: { fontSize: "12px", marginTop: "6px" } },
           "Dans l'onglet saison en cours du plan d'effectif. Poste à 3 cases (DC, MDC, MC, MOC, BU) : avec un seul joueur à ce poste dans ta tactique, c'est la case du milieu ; avec deux, celles de droite et de gauche."))));
   }
@@ -227,6 +228,9 @@ async function pageReco() {
   return view;
 }
 
+// Rôles de la place dans ta tactique (sinon : meilleur rôle de chaque joueur au poste).
+const placeRoles = (roles) => roles?.length ? roles.map(roleName).join(" + ") : "meilleur rôle";
+
 function needCard(n, i, maxPrio) {
   const picked = n.candidates.find((c) => c.player_id === n.pick);
   const rows = [
@@ -241,7 +245,8 @@ function needCard(n, i, maxPrio) {
   return h("article", { class: "card need" },
     h("div", { class: "need-head" },
       h("span", { class: "need-rank" }, String(i + 1)),
-      h("div", { class: "need-title" }, chip(posFr(n.position), "pos"), POS_NAME[n.position] || n.position),
+      h("div", { class: "need-title" }, chip(posFr(n.position), "pos"), POS_NAME[n.position] || n.position,
+        h("span", { class: "muted", style: { fontWeight: 500, fontSize: "14px" } }, ` · ${placeRoles(n.roles)}`)),
       h("div", { class: "need-prio" }, h("span", {}, "Priorité ", h("strong", { style: { color: "var(--ink)" } }, num(n.priority))),
         meter(n.priority, maxPrio, { label: `priorité ${num(n.priority)}` }))),
     h("div", { class: "need-body" },
@@ -369,6 +374,7 @@ function lineupList(data) {
   const rows = data.lineup.map((s, i) => ({ ...s, i }));
   const cols = [
     { key: "pos", label: "Poste", cell: (r) => chip(posFr(r.position), "pos") },
+    { key: "role", label: "Rôle", cell: (r) => h("span", { class: "muted" }, placeRoles(r.roles)) },
     { key: "st", label: "Titulaire", cell: (r) => r.starter ? h("a", { class: "name-link", href: playerHref(r.starter.player_id) }, r.starter.name) : h("span", { class: "faint" }, "personne") },
     { key: "sc", label: "Score", num: true, cell: (r) => r.starter ? num(r.starter.score, 1) : "—" },
     { key: "ref", label: "vs réf.", num: true, cell: (r) => {
@@ -731,7 +737,7 @@ async function pageUnits() {
   // 1. Score
   const steps = [8, 10, 12, 13, 14, 15, 16, 18, 20];
   view.append(explain("Score de rôle · 0 à 100",
-    "La note d'un joueur pour un rôle. C'est la moyenne pondérée des attributs du rôle (1 à 20 dans le jeu), ramenée sur 100 : 1 donne 0, 20 donne 100. Pour un poste, on garde le meilleur rôle du joueur.",
+    "La note d'un joueur pour un rôle. C'est la moyenne pondérée des attributs du rôle (1 à 20 dans le jeu), ramenée sur 100 : 1 donne 0, 20 donne 100. Chaque place est notée avec les rôles que tu lui as donnés dans ta tactique (moyenne des rôles avec et sans ballon) ; si le jeu ne permet pas de lire le rôle, on prend le meilleur rôle du joueur au poste.",
     h("div", { class: "units-narrow" }, sortableTable([
       { key: "a", label: "Moyenne des attributs", cell: (r) => `${r}/20` },
       { key: "s", label: "Score", num: true, cell: (r) => h("strong", {}, num(toScore(r), 1)) },
@@ -749,6 +755,7 @@ async function pageUnits() {
       h("div", {}, h("div", { class: "units-sub" }, "Référence par poste (ton XI)"),
         sortableTable([
           { key: "p", label: "Poste", cell: (r) => chip(posFr(r.position), "pos") },
+          { key: "ro", label: "Rôle", cell: (r) => h("span", { class: "muted" }, placeRoles(r.roles)) },
           { key: "ref", label: "Référence", num: true, cell: (r) => h("strong", {}, num(r.reference, 1)) },
           { key: "who", label: "Ton titulaire", cell: (r) => r.starters.length
             ? h("span", {}, r.starters.map((p, i) => [i ? ", " : "", h("a", { class: "name-link", href: playerHref(p.player_id) }, p.name)]))

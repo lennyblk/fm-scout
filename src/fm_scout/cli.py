@@ -178,8 +178,8 @@ def print_report(report: dict[str, Any], data: Dataset) -> None:
     if report.get("swaps"):
         print("\nÀ inverser dans ton plan (doublure meilleure que le titulaire) :")
         for n in report["swaps"]:
-            print(f"   {n['position']} : {n['starter']['name']} ({n['starter']['score']}) avant "
-                  f"{n['backup']['name']} ({n['backup']['score']})")
+            print(f"   {n['position']} : mets {n['backup']['name']} ({n['backup']['score']}) devant "
+                  f"{n['starter']['name']} ({n['starter']['score']})")
     print(f"\nPlan d'achat (=>) : ~{cash(report['spent'])} sur {cash(report['budget'])}, marge de prix incluse.")
     print("Moins urgent : " + (", ".join(n["position"] for n in report["later"]) or "rien"))
     print("Rien à signaler : " + (", ".join(n["position"] for n in report["ok"]) or "aucun poste"))

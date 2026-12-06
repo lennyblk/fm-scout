@@ -228,15 +228,20 @@ class FmsaveSource:
 
     @staticmethod
     def _formation(save: Any, club_uid: int, data: Dataset) -> list[str] | None:
-        found: dict[str, list[str]] = {}
+        found: dict[str, tuple[list[str], list[list[str]]]] = {}
         for tactic in save.tactics():
             if tactic.club_uid == club_uid and tactic.team_slot == 0:
                 codes = [[_TACTIC.get(p.raw) for p in s.in_possession_positions] for s in tactic.slots]
                 if len(codes) == 11 and all(len(c) == 1 and c[0] for c in codes):
-                    found.setdefault(tactic.name, [c[0] for c in codes])
+                    roles = [[r for r in (getattr(s, "in_possession_role", None), getattr(s, "out_of_possession_role", None)) if r]
+                             for s in tactic.slots]
+                    found.setdefault(tactic.name, ([c[0] for c in codes], roles))
         if len(found) > 1:
             data.warnings.append(f"Plusieurs tactiques ({', '.join(found)}), la première est utilisée.")
-        return next(iter(found.values()), None)
+        if not found:
+            return None
+        formation, data.tactic_roles = next(iter(found.values()))
+        return formation
 
     @staticmethod
     def _budget(save: Any, club_uid: int, rate: float) -> Budget | None:
