@@ -2,11 +2,10 @@ import {
   h, POS_NAME, STATUS_FR, posFr, roleName, num, money, wage, fdate, monthName, time, signed,
   avatar, clubLogo, flag, person, meter, capa, chip, tile, toast, tipOn, playerHref,
 } from "./ui.js";
-import { scoreBars, radar, lineChart } from "./charts.js";
+import { scoreBars, radar, lineChart, amountBars } from "./charts.js";
 
 const main = document.getElementById("main");
-const app = { status: null, version: 0, cache: new Map(), search: {}, route: null,
-  chat: JSON.parse(sessionStorage.getItem("chat") || "[]"), chatPending: null };
+const app = { status: null, version: 0, cache: new Map(), search: {}, route: null };
 
 // ---------- Données ----------
 async function api(path) {
@@ -85,17 +84,12 @@ async function render(refresh = false) {
   if (!app.version) return renderWaiting();
   const route = parseRoute();
   const same = app.route && app.route.page === route.page && app.route.arg === route.arg;
-  if (refresh && same && route.page === "scout") {  // ne pas effacer la question en cours de saisie
-    app.chat.push({ role: "system", text: "Nouvelle sauvegarde chargée : le scout utilisera les nouvelles données." });
-    drawChat();
-    return;
-  }
   app.route = route;
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.route === route.page));
   if (refresh && same) main.classList.add("refreshing");
   else main.replaceChildren(h("div", { class: "loading-screen" }, h("div", { class: "spinner" })));
   try {
-    const pages = { reco: pageReco, effectif: pageSquad, recherche: pageSearch, joueur: pagePlayer, scout: pageChat, unites: pageUnits };
+    const pages = { reco: pageReco, effectif: pageSquad, recherche: pageSearch, joueur: pagePlayer, unites: pageUnits, contrats: pageContracts };
     const view = await (pages[route.page] || pageReco)(route.arg);
     if (parseRoute().page !== route.page || parseRoute().arg !== route.arg) return; // navigation entre-temps
     main.replaceChildren(view);
@@ -520,7 +514,9 @@ async function pagePlayer(id) {
       tile("Valeur", money(p.value)),
       tile("Salaire", wage(p.wage)),
       tile("Contrat", fdate(p.contract_end), contractLeft !== null ? `${num(contractLeft, 1)} an${contractLeft >= 2 ? "s" : ""} restant${contractLeft >= 2 ? "s" : ""}` : null),
-      tile("Clause libératoire", clause ? money(clause.value) : "Aucune", clause ? CLAUSE_FR[clause.kind] || "" : null)));
+      tile("Clause libératoire", clause ? money(clause.value) : "Aucune", clause ? CLAUSE_FR[clause.kind] || "" : null),
+      h("a", { class: "btn", href: `#/contrats/${p.id}`, style: { gridColumn: "1 / -1", textAlign: "center" } },
+        p.club === app.status?.club ? "Analyser une prolongation" : "Analyser une offre de contrat")));
 
   // Capacité et forme
   const capacity = h("div", { class: "card" },
@@ -841,135 +837,134 @@ async function pageUnits() {
   return view;
 }
 
-// ---------- Scout IA ----------
-const SUGGESTIONS = [
-  "Quels postes renforcer et avec qui ?",
-  "Trouve-moi un milieu défensif de moins de 23 ans à moins de 5M",
-  "Quels joueurs de mon effectif arrivent en fin de contrat ?",
-  "Un ailier gauche rapide, libre ou pas cher",
+// ---------- Contrats ----------
+const OFFER_STATUSES = [
+  ["", "Statut (facultatif)"], ["star_player", "Star de l'équipe"], ["important_player", "Joueur important"],
+  ["regular_starter", "Titulaire régulier"], ["squad_player", "Joueur de rotation"], ["impact_sub", "Remplaçant de luxe"],
+  ["fringe_player", "Joueur marginal"], ["breakthrough_prospect", "Espoir prometteur"], ["future_prospect", "Espoir"],
+  ["first_choice_goalkeeper", "Gardien n°1"], ["cup_goalkeeper", "Gardien de coupe"], ["backup", "Remplaçant"],
 ];
+const VERDICT = {
+  signe: ["Bon contrat", "Tu peux signer"], correct: ["Correct", "Acceptable, sans être une affaire"],
+  "négocie": ["À négocier", "Essaie de baisser le salaire ou d'ajuster la durée"], refuse: ["À refuser", "Trop cher ou trop risqué pour ton effectif"],
+};
+const ROLE_FR = { titulaire: "Titulaire", doublure: "Doublure", "remplaçant": "Remplaçant" };
 
-function saveChat() { sessionStorage.setItem("chat", JSON.stringify(app.chat.slice(-40))); }
+function playerPicker(onPick, initial) {
+  const input = h("input", { class: "input", id: "offer-player", placeholder: "Nom du joueur", autocomplete: "off", value: initial?.name || "" });
+  const list = h("div", { class: "picker-list", hidden: true });
+  let timer = null;
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    onPick(null);
+    timer = setTimeout(async () => {
+      const q = input.value.trim();
+      if (q.length < 2) { list.hidden = true; return; }
+      const found = await api(`/api/find?q=${encodeURIComponent(q)}`).catch(() => []);
+      list.replaceChildren(...found.map((p) => h("button", { type: "button", onclick: () => {
+        input.value = p.name; list.hidden = true; onPick(p);
+      } }, person(p, codes()), h("span", { class: "faint", style: { fontSize: "12px" } }, p.mine ? "ton effectif" : wage(p.wage)))));
+      list.hidden = !found.length;
+    }, 180);
+  });
+  input.addEventListener("blur", () => setTimeout(() => { list.hidden = true; }, 200));
+  return h("div", { class: "field picker" }, h("label", { for: "offer-player" }, "Joueur"), input, list);
+}
 
-function markdown(text) {
-  // Gras et listes simples, construits en nœuds texte (aucun HTML venant du modèle).
-  const box = h("div", { class: "md" });
-  const inline = (line) => line.split(/(\*\*[^*]+\*\*)/g).map((part) =>
-    part.startsWith("**") && part.endsWith("**") ? h("strong", {}, part.slice(2, -2)) : part);
-  const item = /^\s*([-*•]|\d+[.)])\s+/;
-  let list = null, para = null;
-  for (const raw of text.split("\n")) {
-    const line = raw.trim();
-    if (!line) { list = para = null; continue; }
-    if (item.test(line)) {
-      if (!list) { list = h(/^\d/.test(line) ? "ol" : "ul"); box.append(list); para = null; }
-      list.append(h("li", {}, inline(line.replace(item, ""))));
-    } else {
-      if (!para) { para = h("p"); box.append(para); list = null; } else para.append(h("br"));
-      para.append(...inline(line.replace(/^#+\s*/, "")));
+function offerResult(r) {
+  const [title, sub] = VERDICT[r.verdict];
+  const p = r.player;
+  const key = r.verdict === "négocie" ? "negocie" : r.verdict;
+  const role = r.role;
+  const roleText = role.position ? `${ROLE_FR[role.role]} en ${posFr(role.position)}${role.roles?.length ? ` · ${placeRoles(role.roles)}` : ""}` : ROLE_FR[role.role];
+  const rows = [...r.squad_wages.slice(0, 14).map((x) => ({ label: x.name, value: x.wage })),
+    { label: `${p.name} (offre)`, value: r.offer.wage, highlight: true }].sort((a, b) => b.value - a.value);
+  return h("div", {},
+    h("div", { class: `verdict ${key}`, role: "status" },
+      h("span", { class: "badge" }, title.toUpperCase()),
+      h("div", {}, h("strong", {}, `${p.name} · ${wage(r.offer.wage)} sur ${r.offer.years} an${r.offer.years > 1 ? "s" : ""}`),
+        h("div", { class: "muted" }, `${sub}.${r.suggested_wage ? ` Maximum conseillé : ${wage(r.suggested_wage)}, ${r.ideal_years[0]} à ${r.ideal_years[1]} ans.` : ""}`))),
+    h("div", { class: "tiles six" },
+      tile("Salaire type", r.fair_wage ? wage(r.fair_wage) : "—", r.ratio ? `L'offre = ${Math.round(r.ratio * 100)} % · ${r.fair_compared} joueurs de ton effectif de même niveau` : null),
+      tile("Rang salarial", `${r.rank}e / ${r.squad_size}`, "dans ton effectif"),
+      tile("Marge salariale après", r.room_after !== null ? wage(r.room_after) : "—", r.wage_room !== null ? `aujourd'hui ${wage(r.wage_room)}` : null),
+      tile("Temps de jeu prévu", ROLE_FR[role.role], roleText),
+      tile(r.renewal ? "Augmentation" : "Salaire actuel", r.renewal ? (r.raise >= 0 ? "+" : "") + wage(r.raise) : wage(p.current_wage), r.renewal ? `aujourd'hui ${wage(p.current_wage)}` : "chez son club"),
+      tile("Coût total", money(r.total_cost), `salaire × 52 × ${r.offer.years}${r.offer.bonus ? " + prime" : ""}${p.value ? ` · valeur ${money(p.value)}` : ""}`)),
+    h("div", { class: "offer-cols" },
+      h("div", { class: "card" }, h("h3", {}, "Pour et contre"),
+        r.good.length ? h("ul", { class: "pros" }, r.good.map((t) => h("li", {}, t))) : null,
+        r.bad.length ? h("ul", { class: "cons", style: { marginTop: r.good.length ? "12px" : 0 } }, r.bad.map((t) => h("li", {}, t))) : null),
+      h("div", { class: "card" }, h("div", { class: "card-head" }, h("h3", {}, "Salaires de ton effectif"),
+        h("span", { class: "faint", style: { fontSize: "12px" } }, "les 14 plus gros, et l'offre")),
+        amountBars(rows, { reference: r.fair_wage, refLabel: "salaire type", format: wage }))));
+}
+
+async function pageContracts(arg) {
+  const data = await cached("/api/contracts");
+  let picked = null;
+  if (arg) {
+    const p = data.players.find((x) => x.player_id === arg);
+    picked = p ? { ...p, id: p.player_id } : await api(`/api/player/${arg}`).then((x) => ({ ...x, id: arg })).catch(() => null);
+  }
+  const out = h("div", { id: "offer-out" });
+  const wageIn = h("input", { class: "input", id: "offer-wage", placeholder: picked?.wage ? `actuel ${wage(picked.wage)}` : "ex. 45K", inputmode: "decimal" });
+  const years = h("select", { class: "select", id: "offer-years" }, [1, 2, 3, 4, 5].map((y) => h("option", { value: y, selected: y === 3 }, `${y} an${y > 1 ? "s" : ""}`)));
+  const status = h("select", { class: "select", id: "offer-status" }, OFFER_STATUSES.map(([v, l]) => h("option", { value: v }, l)));
+  const clause = h("input", { class: "input", id: "offer-clause", placeholder: "facultatif" });
+  const bonus = h("input", { class: "input", id: "offer-bonus", placeholder: "facultatif" });
+  const picker = playerPicker((p) => { picked = p; if (p) wageIn.placeholder = p.wage ? `actuel ${wage(p.wage)}` : "ex. 45K"; }, picked);
+  const analyse = async (e) => {
+    e?.preventDefault();
+    if (!picked) { toast("Choisis un joueur dans la liste."); return; }
+    if (!wageIn.value.trim()) { toast("Indique le salaire proposé par semaine."); wageIn.focus(); return; }
+    const q = new URLSearchParams({ player: picked.id || picked.player_id, wage: wageIn.value.trim(), years: years.value });
+    if (status.value) q.set("status", status.value);
+    if (clause.value.trim()) q.set("clause", clause.value.trim());
+    if (bonus.value.trim()) q.set("bonus", bonus.value.trim());
+    out.replaceChildren(h("div", { class: "spinner", style: { margin: "24px auto" } }));
+    try {
+      out.replaceChildren(offerResult(await api(`/api/offer?${q}`)));
+    } catch (err) {
+      out.replaceChildren(h("div", { class: "error-box", style: { marginTop: "16px" } }, err.message));
     }
-  }
-  return box;
-}
-
-function botMessage(m) {
-  const parts = [];
-  if (m.calls?.length) parts.push(h("div", { class: "calls" }, m.calls.map((c) => chip(c))));
-  if (m.error) parts.push(h("div", { class: "error-box" }, m.error));
-  if (m.report) parts.push(miniReport(m.report));
-  if (m.text) parts.push(markdown(m.text));
-  if (m.picks?.length) {
-    parts.push(h("div", { class: "picks" }, m.picks.map((pk) => {
-      const p = pk.player;
-      return h("div", { class: "pick", onclick: (e) => { if (!e.target.closest("a")) go(p.player_id); } },
-        person({ ...p, id: p.player_id }, codes()),
-        h("div", { class: "row" },
-          h("span", {}, p.role_score ? h("strong", { style: { color: "var(--ink)" } }, num(p.role_score, 1)) : null, " ", roleName(pk.role || p.role)),
-          capa(p.ca, p.pa)),
-        h("div", { class: "row" }, h("span", {}, money(p.fee_max)), h("span", {}, wage(p.wage_max))),
-        pk.justification ? h("p", {}, pk.justification) : null);
-    })));
-  }
-  if (m.warnings?.length) parts.push(h("div", { class: "warn" }, `À vérifier : ${m.warnings.join(" · ")}`));
-  return h("div", { class: "msg bot" }, h("span", { class: "bot-mark" }, h("span", { class: "ico ico-chat" })), h("div", { class: "bubble" }, parts));
-}
-
-function miniReport(r) {
-  return h("div", { class: "card mini-report", style: { padding: "12px 16px", marginBottom: "12px" } },
-    h("div", { class: "card-head", style: { marginBottom: "4px" } }, h("h3", {}, "Postes à renforcer"),
-      h("a", { href: "#/reco", class: "name-link", style: { fontSize: "12px", color: "var(--series-1)" } }, "Voir le détail →")),
-    r.needs.map((n) => {
-      const pick = n.candidates.find((c) => c.player_id === n.pick);
-      return h("div", { class: "line" }, chip(posFr(n.position), "pos"),
-        h("span", { class: "muted", style: { fontSize: "13px" } }, n.reasons[0] || ""),
-        pick ? person({ ...pick, id: pick.player_id }, codes()) : h("span", { class: "faint" }, "pas de recrue dans le budget"));
-    }),
-    h("div", { class: "faint", style: { fontSize: "12px", marginTop: "6px" } }, `Plan d'achat : ${money(r.spent)} sur ${money(r.budget)}`));
-}
-
-function drawChat() {
-  const log = document.getElementById("chat-log");
-  if (!log) return;
-  const nodes = app.chat.map((m) => m.role === "user" ? h("div", { class: "msg user" }, h("div", { class: "bubble" }, m.text))
-    : m.role === "system" ? h("div", { class: "note-sys" }, m.text) : botMessage(m));
-  if (app.chatPending) {
-    const secs = Math.round((Date.now() - app.chatPending) / 1000);
-    nodes.push(h("div", { class: "msg bot" }, h("span", { class: "bot-mark" }, h("span", { class: "ico ico-chat" })),
-      h("div", { class: "bubble" }, h("span", { class: "typing" }, h("i"), h("i"), h("i"),
-        h("span", { style: { marginLeft: "8px" } }, `Le scout analyse ta save… ${secs} s`)))));
-  }
-  if (!app.chat.length && !app.chatPending) {
-    log.replaceChildren(h("div", { class: "chat-empty" },
-      h("span", { class: "bot-mark", style: { width: "48px", height: "48px", margin: "0 auto" } }, h("span", { class: "ico ico-chat", style: { width: "24px", height: "24px" } })),
-      h("h1", {}, "Ton scout IA"),
-      h("p", { class: "muted" }, "Pose une question sur ton effectif ou le marché : il cherche dans ta save et te répond. L'IA tourne sur ton ordinateur (Ollama), rien ne part sur internet."),
-      h("div", { class: "suggest" }, SUGGESTIONS.map((q) => h("button", { type: "button", onclick: () => sendChat(q) }, q)))));
-    return;
-  }
-  log.replaceChildren(...nodes);
-  window.scrollTo(0, document.body.scrollHeight);
-}
-
-async function sendChat(text) {
-  if (!text.trim() || app.chatPending) return;
-  app.chat.push({ role: "user", text: text.trim() });
-  app.chatPending = Date.now();
-  saveChat();
-  drawChat();
-  const tick = setInterval(drawChat, 1000);
-  try {
-    const res = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: text }) });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.error || `Erreur ${res.status}`);
-    if (body.renewed) app.chat.push({ role: "system", text: "Nouvelle sauvegarde : la conversation repart de zéro avec les données à jour." });
-    app.chat.push({ role: "bot", ...body });
-  } catch (e) {
-    app.chat.push({ role: "bot", error: e.message });
-  } finally {
-    clearInterval(tick);
-    app.chatPending = null;
-    saveChat();
-    drawChat();
-  }
-}
-
-async function pageChat() {
-  const input = h("textarea", { rows: 1, placeholder: "Demande au scout… (Entrée pour envoyer, Maj+Entrée pour aller à la ligne)", "aria-label": "Question au scout" });
-  const send = () => { const t = input.value; input.value = ""; input.style.height = ""; sendChat(t); };
-  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
-  input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = `${input.scrollHeight}px`; });
-  const clear = async () => {
-    app.chat = []; saveChat();
-    await fetch("/api/chat/reset", { method: "POST" }).catch(() => {});
-    drawChat();
   };
-  const view = h("div", { class: "chat" },
-    h("div", { class: "page-head", style: { marginBottom: "8px" } }, h("div", {}, h("h1", {}, "Scout IA")),
-      h("button", { class: "btn ghost", type: "button", onclick: clear }, "Nouvelle conversation")),
-    h("div", { class: "chat-log", id: "chat-log" }),
-    h("div", { class: "composer" }, h("form", { onsubmit: (e) => { e.preventDefault(); send(); } }, input,
-      h("button", { class: "btn primary", type: "submit" }, "Envoyer"))));
-  setTimeout(() => { drawChat(); input.focus(); }, 0);  // après insertion dans la page
+  const field = (label, id, el) => h("div", { class: "field" }, h("label", { for: id }, label), el);
+  const form = h("form", { class: "offer-form", onsubmit: analyse },
+    picker, field("Salaire / sem", "offer-wage", wageIn), field("Durée", "offer-years", years),
+    field("Statut promis", "offer-status", status), field("Clause libératoire", "offer-clause", clause),
+    field("Prime signature", "offer-bonus", bonus), h("button", { class: "btn primary", type: "submit" }, "Analyser"));
+
+  const expiring = data.players.filter((p) => p.months_left !== null && p.months_left <= 12).length;
+  const flagged = data.players.filter((p) => p.flags.length).length;
+  const FLAG_CLS = { prolonger: "status warning", "fin de contrat": "status serious", "trop payé": "status critical", "peu utilisé": "outline", "à prêter": "outline" };
+  const table = sortableTable([
+    { key: "name", label: "Joueur", sort: (r) => r.name, asc: true, cell: (r) => person({ ...r, id: r.player_id }, codes()) },
+    { key: "role", label: "Dans ton XI", sort: (r) => ({ titulaire: 3, doublure: 2 }[r.role] || 1), cell: (r) => ROLE_FR[r.role] },
+    { key: "wage", label: "Salaire", num: true, sort: (r) => r.wage, cell: (r) => wage(r.wage) },
+    { key: "ratio", label: "vs type", num: true, sort: (r) => r.ratio, cell: (r) => r.ratio ? h("span", { style: r.ratio > 1.4 ? { color: "var(--critical-text)", fontWeight: 650 } : r.ratio < 0.8 ? { color: "var(--good-text)", fontWeight: 650 } : {} }, `${Math.round(r.ratio * 100)} %`) : "—" },
+    { key: "end", label: "Fin de contrat", num: true, sort: (r) => r.months_left, asc: true, cell: (r) => r.contract_end ? h("span", {}, fdate(r.contract_end), h("span", { class: "faint" }, ` · ${num(r.months_left)} mois`)) : "—" },
+    { key: "min", label: "Minutes", num: true, sort: (r) => r.minutes, cell: (r) => num(r.minutes) },
+    { key: "value", label: "Valeur", num: true, sort: (r) => r.value, cell: (r) => money(r.value) },
+    { key: "flags", label: "Signaux", sort: (r) => r.flags.length, cell: (r) => h("span", { class: "chips" }, r.flags.map((f) => chip(f, FLAG_CLS[f] || ""))) },
+  ], data.players, { sort: { key: "flags", dir: -1 }, onRow: (r) => {
+    location.hash = `#/contrats/${r.player_id}`;
+  } });
+
+  const view = h("div", {},
+    h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Contrats"),
+      h("p", {}, "Recopie une offre vue dans le jeu (prolongation ou recrue) : l'app la juge d'après ton effectif, ta masse salariale et le temps de jeu prévu."))),
+    h("div", { class: "tiles" },
+      tile("Marge salariale", wage(data.wage_room), "budget salaires − masse salariale"),
+      tile("Masse salariale", wage(data.payroll), data.wage_budget ? `sur ${wage(data.wage_budget)} de budget` : null),
+      tile("Fins de contrat", String(expiring), "dans les 12 mois"),
+      tile("Signaux", String(flagged), "joueurs à regarder (tableau)")),
+    h("div", { class: "card", style: { marginTop: "16px" } }, h("h3", {}, picked ? `Offre pour ${picked.name}` : "Analyser une offre"), form, out),
+    h("div", { class: "section-title" }, "Tes contrats"),
+    h("p", { class: "muted", style: { margin: "-6px 0 12px", fontSize: "13px" } },
+      "vs type = salaire comparé à celui des joueurs de ton effectif de même niveau. Clic sur une ligne : analyser sa prolongation."),
+    table);
+  if (picked) setTimeout(() => wageIn.focus(), 0);
   return view;
 }
 

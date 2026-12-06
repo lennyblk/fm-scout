@@ -51,6 +51,40 @@ export function scoreBars(rows, reference, { min = 40, max = 90, labelWidth = 10
   return svg;
 }
 
+/** Barres horizontales de montants (salaires) : la ligne mise en avant en couleur 2, une ligne de repère. */
+export function amountBars(rows, { reference = null, refLabel = "", format = (v) => String(v) } = {}) {
+  const W = 520, rowH = 22, top = 22, bottom = 8, labelWidth = 150;
+  const H = top + rows.length * rowH + bottom;
+  const max = Math.max(...rows.map((r) => r.value), reference || 0) * 1.05 || 1;
+  const x0 = labelWidth, x1 = W - 70;
+  const x = (v) => x0 + (v / max) * (x1 - x0);
+  const svg = s("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, role: "img",
+    "aria-label": rows.map((r) => `${r.label} ${format(r.value)}`).join(", ") });
+  rows.forEach((r, i) => {
+    const y = top + i * rowH + 4, bh = 13;
+    const color = r.highlight ? "var(--series-2)" : "var(--series-1)";
+    svg.append(s("text", { x: labelWidth - 8, y: y + 10, "text-anchor": "end",
+      style: `fill:${r.highlight ? "var(--ink)" : "var(--ink-2)"};font-size:12px;font-weight:${r.highlight ? 650 : 400}` }, r.label));
+    svg.append(s("path", { d: roundedBar(x0, y, x(r.value) - x0, bh), ...fill(color), style: `fill:${color};opacity:${r.highlight ? 1 : 0.55}` }));
+    svg.append(s("text", { x: W, y: y + 10, "text-anchor": "end", class: "num",
+      style: `fill:var(--ink);font-size:12px;font-weight:${r.highlight ? 650 : 500}` }, format(r.value)));
+    const hit = s("rect", { class: "hit", x: 0, y: y - 4, width: W, height: rowH, tabindex: 0 });
+    const show = (e) => showTip(e.clientX ?? hit.getBoundingClientRect().right, e.clientY ?? hit.getBoundingClientRect().top,
+      r.label, [{ value: format(r.value), label: "par semaine", color }]);
+    hit.addEventListener("pointermove", show);
+    hit.addEventListener("focus", show);
+    hit.addEventListener("pointerleave", hideTip);
+    hit.addEventListener("blur", hideTip);
+    svg.append(hit);
+  });
+  if (reference) {
+    const rx = x(reference);
+    svg.append(s("line", { x1: rx, x2: rx, y1: top - 6, y2: H - bottom, style: "stroke:var(--ink);stroke-width:2;stroke-dasharray:4 3" }));
+    svg.append(s("text", { x: rx, y: top - 9, "text-anchor": "middle", style: "fill:var(--ink);font-weight:600;font-size:11px" }, refLabel));
+  }
+  return svg;
+}
+
 /** Radar 0-20. axes: [{label, values:[...par série]}], series: [{name, color}] */
 export function radar(axes, series, { max = 20, size = 320 } = {}) {
   const pad = 62, R = (size - pad * 2) / 2, cx = size / 2, cy = size / 2;

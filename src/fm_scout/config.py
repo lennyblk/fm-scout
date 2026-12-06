@@ -17,10 +17,6 @@ class Config:
     money_rate: float | None
     currency: str
     show_hidden: bool
-    llm_url: str
-    model: str
-    llm_timeout: float
-    reasoning_effort: str
     columns: dict[str, Any]
     roles: dict[str, Any]
     zones: dict[str, Any]
@@ -40,16 +36,12 @@ def load_config(path: Path) -> Config:
         raw = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     except tomllib.TOMLDecodeError as e:
         raise ScoutError(f"{path} invalide : {e}") from e
-    llm = raw.get("llm", {})
     section, fm = raw.get("csv", {}), raw.get("fmsave", {})
     csv_path = os.environ.get("FM_SCOUT_CSV") or section.get("path")
     return Config(Path(csv_path).expanduser() if csv_path else None,
                   os.environ.get("FM_SCOUT_SAVE") or fm.get("save") or None,
                   fm.get("money_rate") or None, fm.get("currency", "EUR"),
                   fm.get("show_hidden", False),
-                  os.environ.get("FM_SCOUT_LLM_URL") or llm.get("base_url", "http://localhost:11434/v1"),
-                  os.environ.get("FM_SCOUT_MODEL") or llm.get("model", "qwen3.5:4b"),
-                  float(llm.get("timeout", 300)), llm.get("reasoning_effort", ""),
                   _yaml(section.get("columns_file", ""), "columns.yaml"),
                   _yaml(section.get("roles_file", ""), "roles.yaml"),
                   _yaml(section.get("zones_file", ""), "zones.yaml"),

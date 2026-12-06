@@ -6,9 +6,6 @@ from pathlib import Path
 from typing import Any
 
 from fm_scout.config import Config
-from fm_scout.llm.agent import Agent, Answer
-from fm_scout.llm.client import OpenAICompatClient
-from fm_scout.llm.tools import ToolBox
 from fm_scout.schema import Dataset, ScoutError
 from fm_scout.scouting.roles import build_roles
 from fm_scout.sources.fmsave_source import FmsaveSource
@@ -31,9 +28,6 @@ class AppState:
         self._seen: Any = None    # dernier état vu du fichier, pour attendre la fin de l'écriture
         self._cache: dict[Any, Any] = {}
         self._lock = threading.Lock()
-        self._chat_lock = threading.Lock()
-        self._agent: tuple[int, Agent] | None = None  # conversation liée à une version de la save
-        self._calls: list[str] = []  # outils appelés pendant la question en cours
 
     def start(self) -> None:
         threading.Thread(target=self._watch, daemon=True).start()
@@ -51,24 +45,6 @@ class AppState:
         if self.data is None:
             raise ScoutError(self.error or "Chargement de la save en cours…")
         return self.data
-
-    def ask(self, question: str) -> tuple[Answer, list[str], bool]:
-        """Question au scout IA : réponse, outils appelés, et si une nouvelle save a remis la conversation à zéro."""
-        data = self.require()
-        with self._chat_lock:  # une question à la fois : le modèle local ne suit pas plus
-            renewed = self._agent is not None and self._agent[0] != self.version
-            if self._agent is None or renewed:
-                c = self.config
-                client = OpenAICompatClient(c.llm_url, c.model, c.llm_timeout, c.reasoning_effort)
-                tools = ToolBox(data, self.roles, c.zones, list(c.columns["attributes"]), c.recommend)
-                self._agent = (self.version, Agent(client, tools, on_call=self._calls.append))
-            self._calls.clear()
-            answer = self._agent[1].ask(question)
-            return answer, list(self._calls), renewed
-
-    def reset_chat(self) -> None:
-        with self._chat_lock:
-            self._agent = None
 
     def info(self) -> dict[str, Any]:
         path = self._stamp[0] if self._stamp else None

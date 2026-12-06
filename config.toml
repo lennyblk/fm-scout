@@ -19,11 +19,3 @@ columns_file = ""
 roles_file = ""
 zones_file = ""
 recommend_file = ""
-
-# LLM local (serveur compatible OpenAI). FM_SCOUT_MODEL et FM_SCOUT_LLM_URL sont prioritaires.
-[llm]
-base_url = "http://localhost:11434/v1"
-model = "fm-scout"
-timeout = 300
-# "" = défaut du serveur ; "none" coupe la réflexion si le modèle le permet (plus rapide).
-reasoning_effort = ""

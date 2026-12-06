@@ -21,7 +21,6 @@ def create_app(state: AppState, graphics: GraphicsIndex, stop: Any = None) -> An
         from fastapi import FastAPI, HTTPException, Request
         from fastapi.responses import FileResponse, JSONResponse
         from fastapi.staticfiles import StaticFiles
-        from pydantic import BaseModel
     except ImportError as e:
         raise ScoutError('Interface web absente : pip install -e ".[web]"') from e
 
@@ -69,6 +68,26 @@ def create_app(state: AppState, graphics: GraphicsIndex, stop: Any = None) -> An
         data = state.require()
         return state.cached("units", lambda: views.units_view(data, state.roles, state.config.recommend))
 
+    @app.get("/api/contracts")
+    def contracts() -> Any:
+        data = state.require()
+        return state.cached("contracts", lambda: views.contracts_view(data, state.roles, state.config.recommend))
+
+    @app.get("/api/find")
+    def find(q: str = "") -> Any:
+        return views.find_view(state.require(), q)
+
+    @app.get("/api/offer")
+    def offer(player: str, wage: str, years: int, status: str | None = None, clause: str | None = None,
+              bonus: str | None = None) -> Any:
+        weekly = parse_wage(wage)
+        if weekly is None:
+            raise ScoutError(f"Salaire invalide : {wage}")
+        amount = weekly[1] * (1000 if weekly[1] < 1000 else 1)  # « 85 » = 85 K€/sem
+        data = state.require()
+        return views.offer_view(data, state.roles, state.config.recommend, player, wage=amount, years=years,
+                                status=status or None, clause=money(clause), bonus=money(bonus))
+
     @app.get("/api/player/{player_id}")
     def player(player_id: str) -> Any:
         data = state.require()
@@ -91,28 +110,12 @@ def create_app(state: AppState, graphics: GraphicsIndex, stop: Any = None) -> An
         return state.cached(("search", tuple(sorted(filters.items()))),
                             lambda: views.search_view(data, state.roles, **filters))
 
-    class Question(BaseModel):
-        message: str
-
-    @app.post("/api/chat")
-    def chat(question: Question) -> Any:  # fonction synchrone : FastAPI la lance hors de la boucle
-        text = question.message.strip()
-        if not text:
-            raise ScoutError("Question vide.")
-        answer, calls, renewed = state.ask(text[:2000])
-        return views.chat_view(state.require(), answer, calls, renewed)
-
     @app.post("/api/shutdown")
     def shutdown() -> dict[str, bool]:
         """Bouton « Arrêter FM Scout » : utile quand l'app tourne sans fenêtre."""
         if stop is None:
             raise ScoutError("Arrêt impossible depuis la page : ferme la fenêtre de FM Scout.")
         threading.Timer(0.3, stop).start()
-        return {"ok": True}
-
-    @app.post("/api/chat/reset")
-    def chat_reset() -> dict[str, bool]:
-        state.reset_chat()
         return {"ok": True}
 
     @app.get("/img/{kind}/{ident}")

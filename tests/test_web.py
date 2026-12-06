@@ -98,12 +98,6 @@ def test_api_errors(client):
     assert http.get("/api/squad").status_code == 503
 
 
-def test_chat_rejects_empty_question(client):
-    api, _ = client
-    assert api.post("/api/chat", json={"message": "  "}).status_code == 400
-    assert api.post("/api/chat/reset").json() == {"ok": True}
-
-
 def test_shutdown_needs_a_server(client):
     api, _ = client
     assert api.post("/api/shutdown").status_code == 400

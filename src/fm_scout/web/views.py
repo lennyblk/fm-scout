@@ -8,6 +8,7 @@ import pandas as pd
 from fm_scout.schema import Dataset, ScoutError
 from fm_scout.scouting.recommend import DEFAULT_FORMATION, club_levels, diagnose, peer_clubs, place_roles, recommend
 from fm_scout.scouting.roles import Role, role_scores
+from fm_scout.scouting.contracts import contract_overview, evaluate_offer
 from fm_scout.scouting.search import search_players
 from fm_scout.scouting.squad import my_squad
 
@@ -213,15 +214,40 @@ def units_view(data: Dataset, roles: dict[str, Role], settings: dict[str, Any]) 
                   "settings": {k: settings[k] for k in keys}, "weights": settings["weights"]})
 
 
-def chat_view(data: Dataset, answer: Any, calls: list[str], renewed: bool) -> dict[str, Any]:
-    picks = []
-    for pick in answer.picks:
-        player = dict(pick.player)
-        _decorate(data, player)
-        picks.append({"player": player, "role": pick.role, "justification": pick.justification})
-    report = _decorate_report(data, answer.report) if answer.report else None
-    return clean({"text": answer.text, "picks": picks, "report": report, "warnings": answer.warnings,
-                  "calls": calls, "renewed": renewed})
+def contracts_view(data: Dataset, roles: dict[str, Role], settings: dict[str, Any]) -> dict[str, Any]:
+    squad = my_squad(data)
+    totals = _season_totals(data, set(squad["player_id"]))
+    rows = contract_overview(data, roles, settings, {pid: t["minutes"] for pid, t in totals.items()})
+    room = None
+    if data.budget and data.budget.wage_budget_weekly is not None and data.budget.wage_payroll_weekly is not None:
+        room = data.budget.wage_budget_weekly - data.budget.wage_payroll_weekly
+    for r in rows:
+        r.update(identity(data, r["player_id"]))
+    return clean({"players": rows, "wage_room": room,
+                  "wage_budget": data.budget.wage_budget_weekly if data.budget else None,
+                  "payroll": data.budget.wage_payroll_weekly if data.budget else None})
+
+
+def offer_view(data: Dataset, roles: dict[str, Role], settings: dict[str, Any], player_id: str,
+               **offer: Any) -> dict[str, Any]:
+    result = evaluate_offer(data, roles, settings, player_id, **offer)
+    result["player"].update(identity(data, player_id))
+    return clean(result)
+
+
+def find_view(data: Dataset, query: str, limit: int = 12) -> list[dict[str, Any]]:
+    """Joueurs dont le nom contient la recherche (accents ignorés), les tiens d'abord."""
+    from fm_scout.parsing import fold
+    q = fold(query).strip()
+    if len(q) < 2:
+        return []
+    df = data.players
+    names = df["name"].map(lambda n: fold(n) if isinstance(n, str) else "")
+    hits = df[names.str.contains(q, regex=False)].copy()
+    hits["mine"] = hits["club"] == data.my_club
+    hits = hits.sort_values(["mine", "ca"] if "ca" in hits else ["mine"], ascending=False).head(limit)
+    return clean([{**identity(data, r["player_id"], r), "mine": bool(r["mine"]),
+                   "wage": r.get("wage_max")} for _, r in hits.iterrows()])
 
 
 def search_view(data: Dataset, roles: dict[str, Role], **filters: Any) -> dict[str, Any]:

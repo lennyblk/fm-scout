@@ -2,15 +2,11 @@ import argparse
 import json
 import subprocess
 import sys
-from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 from fm_scout.config import Config, load_config
-from fm_scout.llm.agent import Agent, Answer
-from fm_scout.llm.client import OpenAICompatClient
-from fm_scout.llm.tools import ToolBox
 from fm_scout.parsing import parse_money, parse_wage
 from fm_scout.schema import Dataset, ScoutError
 from fm_scout.scouting.compare import compare
@@ -41,11 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--save", help="partie du nom ou chemin de la save (défaut : la plus récente)")
     p.add_argument("--csv", type=Path, help="fichier ou dossier d'exports, au lieu de la save")
     p.add_argument("--game-date", type=date.fromisoformat, help="AAAA-MM-JJ")
-    p.add_argument("--no-llm", action="store_true",
-                   help="commandes directes seulement")
     sub = p.add_subparsers(dest="command")
-    a = sub.add_parser("ask", help="une question au scout (LLM local)")
-    a.add_argument("question")
     sub.add_parser("inspect", help="ce qui a été lu et les colonnes non reconnues")
     sub.add_parser("roles", help="rôles disponibles")
     w = sub.add_parser("web", help="interface web locale (se met à jour à chaque sauvegarde)")
@@ -204,67 +196,6 @@ def print_compare(records: list[dict[str, Any]], data: Dataset) -> None:
         line(name, [f"{r['attributes'][name]:g}" if name in r["attributes"] else "?" for r in records])
 
 
-def print_answer(answer: Answer, data: Dataset) -> None:
-    sym = _SYMBOL[data.currency]
-    if answer.report:
-        print_report(answer.report, data)
-        print()
-    for i, pick in enumerate(answer.picks, 1):
-        p = pick.player
-        print(f"{i}. {p['name']}, {p.get('age', '?')} ans, {p.get('club', '?') or 'Libre'}, "
-              f"{'/'.join(p.get('positions', []))}")
-        print(f"   {money(p.get('fee_min'), p.get('fee_max'), sym)} ({p.get('fee_source', '?')}), "
-              f"salaire {money(p.get('wage_min'), p.get('wage_max'), sym)}/sem, "
-              f"rôle : {pick.role or 'non précisé'} {p.get('role_score', '')}")
-        print(f"   {pick.justification}")
-    if answer.text:
-        print(answer.text)
-    for warning in answer.warnings:
-        print(f"Attention : {warning}")
-
-
-class Session:
-    """Discussion qui recharge les données quand une nouvelle sauvegarde apparaît."""
-
-    def __init__(self, source: DataSource, build: Callable[[Dataset], Agent], data: Dataset, stamp: object):
-        self._source = source
-        self._build = build
-        self._stamp = stamp
-        self.data = data
-        self.agent = build(data)
-
-    def refresh(self) -> str | None:
-        """Message à afficher si quelque chose a changé."""
-        try:
-            stamp = self._source.stamp()
-            if stamp == self._stamp:
-                return None
-            data = self._source.load()
-        except (ScoutError, OSError) as e:  # FM est peut-être en train d'écrire : on réessaiera
-            return f"Nouvelle sauvegarde illisible pour l'instant, je garde l'ancienne ({e})"
-        self._stamp, self.data = stamp, data
-        self.agent = self._build(data)  # l'historique parlait des anciennes données
-        return f"Sauvegarde rechargée ({data.my_club}, {data.game_date})."
-
-
-def chat(session: Session) -> None:
-    data = session.data
-    print(f"Scout prêt ({data.my_club or 'club inconnu'}). Ligne vide ou Ctrl+C pour quitter.")
-    while True:
-        try:
-            question = input("\n> ").strip()
-        except (EOFError, KeyboardInterrupt):
-            return
-        if not question:
-            return
-        try:
-            if message := session.refresh():
-                print(f"  [{message}]", file=sys.stderr)
-            print_answer(session.agent.ask(question), session.data)
-        except ScoutError as e:
-            print(f"Erreur : {e}", file=sys.stderr)
-
-
 def make_source(args: argparse.Namespace, config: Config) -> DataSource:
     if args.csv or (config.csv_path and not args.save):
         return CsvSource(args.csv or config.csv_path, config.columns)
@@ -273,8 +204,6 @@ def make_source(args: argparse.Namespace, config: Config) -> DataSource:
 
 
 def run(args: argparse.Namespace) -> None:
-    if args.no_llm and args.command in (None, "ask"):
-        raise ScoutError("--no-llm : utilisez search, needs, compare, inspect ou roles.")
     config = load_config(args.config)
     roles = build_roles(config.roles)
     if args.command == "app":
@@ -287,16 +216,18 @@ def run(args: argparse.Namespace) -> None:
         else:
             print("Clic droit sur le raccourci > Épingler à la barre des tâches, si tu veux.")
         return
-    if args.command == "web":
+    if args.command in (None, "web"):  # sans commande : l'interface
         from fm_scout.web.server import serve
-        serve(config, args.save, args.port, not args.no_browser, args.window)
+        if args.command is None:
+            serve(config, args.save)
+        else:
+            serve(config, args.save, args.port, not args.no_browser, args.window)
         return
     if args.command == "roles":
         for role in roles.values():
             print(f"{role.name}: {', '.join(role.positions)}")
         return
     source = make_source(args, config)
-    stamp = source.stamp()  # avant la lecture : une save faite pendant sera vue
     data = source.load()
     if args.game_date:
         data.game_date = args.game_date
@@ -304,21 +235,6 @@ def run(args: argparse.Namespace) -> None:
         print(f"Attention : {warning}", file=sys.stderr)
     if args.command == "inspect":
         print_inspect(data)
-        return
-    if args.command in (None, "ask"):
-        client = OpenAICompatClient(config.llm_url, config.model, config.llm_timeout,
-                                    config.reasoning_effort)
-
-        def build(current: Dataset) -> Agent:
-            if args.game_date:
-                current.game_date = args.game_date
-            return Agent(client, ToolBox(current, roles, config.zones, list(config.columns["attributes"]),
-                                      config.recommend),
-                      on_call=lambda call: print(f"  [{call}]", file=sys.stderr))
-        if args.command == "ask":
-            print_answer(build(data).ask(args.question), data)
-        else:
-            chat(Session(source, build, data, stamp))
         return
     if args.command in ("needs", "compare", "recommend"):
         if args.command == "needs":
@@ -336,7 +252,7 @@ def run(args: argparse.Namespace) -> None:
         else:
             print_compare(output, data)
         return
-    shared = ("command", "config", "csv", "save", "game_date", "no_llm", "json")
+    shared = ("command", "config", "csv", "save", "game_date", "json")
     filters = {k: v for k, v in vars(args).items() if k not in shared}
     result = search_players(data, roles, **filters)
     if args.json:
