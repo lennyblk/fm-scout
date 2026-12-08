@@ -1,5 +1,9 @@
 # FM Scout
 
+<p align="center">
+  <img src="docs/preview.gif" width="720" alt="Aperçu de FM Scout">
+</p>
+
 ## Windows
 
 Installer Python 3.12+ (cocher "Add to PATH").
