@@ -416,3 +416,8 @@ td .chips { flex-wrap: nowrap; }
 .toast.on { opacity: 1; transform: none; }
 .toast::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--good); margin-right: 8px; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+.search-bar { margin-bottom: 12px; }
+.search-bar .search-name { width: 100%; font-size: 15px; padding: 11px 14px; }
+.pager { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 16px 0 8px; }
+.pager .btn[disabled] { opacity: .4; cursor: default; }

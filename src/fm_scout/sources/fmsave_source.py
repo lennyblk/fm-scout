@@ -99,7 +99,7 @@ class FmsaveSource:
         genders = {c.uid: c.gender.label for c in clubs if c.gender is not None}
         my_gender = genders.get(mine.club_uid) if mine else None
         club_ids = {c.uid: c.unique_id for c in clubs if c.unique_id is not None}
-        nations = {n.nation_id: n.database_id for n in save.nations()} if self._details else {}
+        nations = {n.nation_id: n.database_id for n in save.nations()}
         rows, profiles = [], {}
         for p in save.players():
             gender = genders.get(p.club_uid)
@@ -110,6 +110,8 @@ class FmsaveSource:
             row = self._row(p, rate)
             row["loan_from_me"] = bool(mine and p.on_loan and p.loan_parent_club_uid == mine.club_uid)
             row["on_loan"] = bool(p.on_loan)
+            # nationalités (id de base, comme les drapeaux) : la principale d'abord
+            row["nations"] = [n for n in (nations.get(i) for i in (p.nation_id, *p.second_nation_ids)) if n is not None]
             rows.append(row)
         frame = pd.DataFrame(rows)
         if frame.empty:
@@ -118,7 +120,7 @@ class FmsaveSource:
             frame[col] = pd.to_datetime(frame[col])
         numeric = frame.columns.difference(
             ["player_id", "name", "club", "positions", "birth_date", "contract_end", "first_team",
-             "loan_from_me", "on_loan"])
+             "loan_from_me", "on_loan", "nations"])
         frame[numeric] = frame[numeric].apply(pd.to_numeric).astype(float)
         data = Dataset(
             players=frame, my_club=mine.club_name if mine else None,

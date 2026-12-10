@@ -3,6 +3,7 @@ import {
   avatar, clubLogo, flag, person, meter, capa, chip, tile, toast, tipOn, playerHref,
 } from "./ui.js";
 import { scoreBars, radar, lineChart, amountBars } from "./charts.js";
+import { NATION_FR } from "./nations.js";
 
 const main = document.getElementById("main");
 const app = { status: null, version: 0, cache: new Map(), search: {}, route: null };
@@ -120,12 +121,12 @@ document.getElementById("quit").addEventListener("click", async () => {
 });
 
 // ---------- Tableau triable ----------
-function sortableTable(columns, rows, { sort = null, onRow = null, plain = false } = {}) {
+function sortableTable(columns, rows, { sort = null, onRow = null, plain = false, onSort = null } = {}) {
   let state = sort || { key: null, dir: -1 };
   const wrap = h("div", { class: "table-wrap" });
   const draw = () => {
     const col = columns.find((c) => c.key === state.key);
-    const sorted = col ? [...rows].sort((a, b) => {
+    const sorted = col && !onSort ? [...rows].sort((a, b) => {
       const va = col.sort ? col.sort(a) : null, vb = col.sort ? col.sort(b) : null;
       if (va === vb) return 0;
       if (va === null || va === undefined) return 1;
@@ -137,7 +138,7 @@ function sortableTable(columns, rows, { sort = null, onRow = null, plain = false
       if (c.sort) {
         th.tabIndex = 0;
         if (c.key === state.key) th.setAttribute("aria-sort", state.dir > 0 ? "ascending" : "descending");
-        const go = () => { state = { key: c.key, dir: c.key === state.key ? -state.dir : (c.asc ? 1 : -1) }; draw(); };
+        const go = () => { state = { key: c.key, dir: c.key === state.key ? -state.dir : (c.asc ? 1 : -1) }; if (onSort) onSort(state); else draw(); };
         th.addEventListener("click", go);
         th.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
       }
@@ -385,7 +386,10 @@ function lineupList(data) {
 
 // ---------- Recherche ----------
 async function pageSearch() {
-  const meta = await cached("/api/meta");
+  const [meta, nationList] = await Promise.all([cached("/api/meta"), cached("/api/nations").catch(() => [])]);
+  const natName = (id) => { const c = codes()[id]; return (c && NATION_FR[c]) || c || `Nation ${id}`; };
+  const nationOptions = nationList.map((n) => [String(n.id), `${natName(n.id)} (${num(n.count)})`])
+    .sort((a, b) => a[1].localeCompare(b[1], "fr"));
   const f = app.search;
   const field = (label, el) => h("div", { class: "field" }, h("label", {}, label), el);
   const sel = (key, options) => {
@@ -399,14 +403,28 @@ async function pageSearch() {
     el.addEventListener("keydown", (e) => { if (e.key === "Enter") run(); });
     return el;
   };
+  const nameBox = h("input", { class: "input search-name", type: "search", placeholder: "Nom ou prénom (ex. kaua santos)", value: f.name ?? "", autofocus: true });
+  let timer;
+  nameBox.addEventListener("input", () => {
+    f.name = nameBox.value;
+    clearTimeout(timer);
+    const v = nameBox.value.trim();
+    if (!v || v.length >= 2) timer = setTimeout(run, 250);
+  });
+  nameBox.addEventListener("keydown", (e) => { if (e.key === "Enter") { clearTimeout(timer); run(); } });
   const free = h("input", { type: "checkbox", checked: Boolean(f.free) });
   free.addEventListener("change", () => { f.free = free.checked; });
   const positions = ["GK", "DR", "DC", "DL", "WBR", "WBL", "DM", "MC", "MR", "ML", "AMC", "AMR", "AML", "ST"];
   const results = h("div", {});
+  const PAGE = 50;
+  let page = 0, order = null;
 
-  async function run() {
+  async function run(keepPage = false) {
+    if (keepPage !== true) page = 0;
     const q = new URLSearchParams();
     for (const [k, v] of Object.entries(f)) if (v !== "" && v !== undefined && v !== false && v !== null) q.set(k, v);
+    q.set("limit", PAGE); q.set("offset", page * PAGE);
+    if (order) { q.set("sort", order.key); q.set("desc", order.dir < 0); }
     results.replaceChildren(h("div", { class: "loading-screen", style: { minHeight: "20vh" } }, h("div", { class: "spinner" })));
     try {
       const data = await cached(`/api/search?${q}`);
@@ -419,27 +437,40 @@ async function pageSearch() {
         { key: "wage", label: "Salaire", num: true, sort: (r) => r.wage_max, cell: (r) => wage(r.wage_max) },
         { key: "contract", label: "Contrat", sort: (r) => r.contract_end, asc: true, cell: (r) => fdate(r.contract_end) },
       ];
+      const pages = Math.max(1, Math.ceil(data.total / PAGE));
+      const goPage = (n) => { page = Math.min(Math.max(n, 0), pages - 1); run(true); window.scrollTo({ top: 0 }); };
+      const pager = () => pages <= 1 ? null : h("div", { class: "pager" },
+        h("button", { class: "btn", type: "button", disabled: page === 0, onclick: () => goPage(0) }, "«"),
+        h("button", { class: "btn", type: "button", disabled: page === 0, onclick: () => goPage(page - 1) }, "‹ Précédent"),
+        h("span", { class: "muted" }, `Page ${page + 1} / ${num(pages)}`),
+        h("button", { class: "btn", type: "button", disabled: page >= pages - 1, onclick: () => goPage(page + 1) }, "Suivant ›"),
+        h("button", { class: "btn", type: "button", disabled: page >= pages - 1, onclick: () => goPage(pages - 1) }, "»"));
+      const from = page * PAGE + 1, to = page * PAGE + data.players.length;
       results.replaceChildren(
-        h("p", { class: "muted" }, `${num(data.total)} joueurs correspondent${data.total > data.players.length ? ` · ${data.players.length} premiers affichés` : ""}`),
-        data.players.length ? sortableTable(columns, data.players, { onRow: (r) => go(r.player_id) }) : h("div", { class: "empty" }, "Aucun joueur ne correspond."));
+        h("p", { class: "muted" }, `${num(data.total)} joueurs correspondent${data.total ? ` · ${num(from)}–${num(to)}` : ""}`),
+        data.players.length ? sortableTable(columns, data.players, { sort: order, onRow: (r) => go(r.player_id), onSort: (s) => { order = s; run(); } }) : h("div", { class: "empty" }, "Aucun joueur ne correspond."),
+        pager());
     } catch (e) {
       results.replaceChildren(h("div", { class: "error-box" }, e.message));
     }
   }
 
   const view = h("div", {},
-    h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Recherche"), h("p", {}, "Tous les joueurs de la save, hors ton club"))),
+    h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Recherche"), h("p", {}, "Tous les joueurs de la save, hors ton club (sauf recherche par nom)"))),
+    h("div", { class: "search-bar" }, nameBox),
     h("div", { class: "filters" },
       field("Poste", sel("pos", [["", "Tous"], ...positions.map((p) => [p, `${posFr(p)} · ${POS_NAME[p]}`])])),
       field("Rôle", sel("role", [["", "Tous"], ...meta.roles.map((r) => [r.name, roleName(r.name)])])),
+      field("Nationalité", sel("nat", [["", "Toutes"], ...nationOptions])),
       field("Âge min", inp("min_age", "16")), field("Âge max", inp("max_age", "28")),
       field("Prix max", inp("max_fee", "10M")), field("Salaire max", inp("max_wage", "50K")),
       field("CA min", inp("min_ca", "120")), field("PA min", inp("min_pa", "150")),
       h("label", { class: "check" }, free, "Libres seulement"),
       h("button", { class: "btn primary", type: "button", onclick: run }, "Rechercher")),
     results);
-  if (Object.keys(f).length) run();
-  else results.append(h("div", { class: "empty" }, "Choisis des critères puis lance la recherche."));
+  if (Object.values(f).some((v) => v !== "" && v !== undefined && v !== false && v !== null)) run();
+  else results.append(h("div", { class: "empty" }, "Tape un nom, ou choisis des critères puis lance la recherche."));
+  setTimeout(() => nameBox.focus(), 0);
   return view;
 }
 

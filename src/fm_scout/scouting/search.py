@@ -40,7 +40,8 @@ def search_players(
     max_fee: float | None = None, max_wage: float | None = None,
     min_ca: float | None = None, min_pa: float | None = None, role: str | None = None,
     contract_max_months: int | None = None, nationality: str | None = None,
-    free_agents_only: bool = False, limit: int = 10,
+    free_agents_only: bool = False, name: str | None = None, limit: int = 10,
+    offset: int = 0, sort_by: str | None = None, descending: bool = True, nation: int | None = None,
 ) -> SearchResult:
     df = add_fee(data.players)
     unknown: dict[str, int] = {}
@@ -53,7 +54,11 @@ def search_players(
         if missing := int(df[column].isna().sum()):
             unknown[label] = missing
 
-    if data.my_club and "club" in df:
+    words = fold(name).split() if name else []
+    if words:  # nom et/ou prénom, accents ignorés, dans n'importe quel ordre ; ton club inclus
+        folded = df["name"].map(lambda n: fold(n) if isinstance(n, str) else "")
+        df = df[[all(w in n for w in words) for n in folded]]
+    elif data.my_club and "club" in df:
         df = df[df["club"] != data.my_club]
     if "loan_from_me" in df:
         df = df[~df["loan_from_me"].eq(True)]
@@ -71,6 +76,9 @@ def search_players(
         need("nationality", "nationality")
         wanted = fold(nationality)
         df = df[[isinstance(n, str) and fold(n) == wanted for n in df["nationality"]]]
+    if nation is not None:  # id de nation : principale ou seconde nationalité
+        need("nations", "nation")
+        df = df[[isinstance(n, list) and nation in n for n in df["nations"]]]
     if free_agents_only:
         need("club", "free_agents_only")
         df = df[df["club"].eq("")]
@@ -103,10 +111,15 @@ def search_players(
     elif codes:  # pas de rôle : meilleur rôle du poste, sinon le tri favoriserait les moins chers
         df = df.join(best_role_scores(df, [r for r in roles.values() if set(r.positions) & set(codes)]))
         sort.insert(0, ("role_score", False))
+    if sort_by and (column := SORT_COLUMNS.get(sort_by, sort_by)) in df:
+        sort.insert(0, (column, not descending))
     sort = [s for s in sort if s[0] in df]
     df = df.sort_values([c for c, _ in sort], ascending=[a for _, a in sort], kind="stable")
-    return SearchResult(len(df), unknown, [to_record(r) for _, r in df.head(limit).iterrows()])
+    page = df.iloc[max(offset, 0):max(offset, 0) + limit]
+    return SearchResult(len(df), unknown, [to_record(r) for _, r in page.iterrows()])
 
+
+SORT_COLUMNS = {"role": "role_score", "fee": "fee_max", "wage": "wage_max", "contract": "contract_end"}
 
 _OUTPUT = ("player_id", "name", "age", "positions", "club", "nationality", "fee_min", "fee_max",
            "fee_source", "wage_min", "wage_max", "contract_end", "ca", "pa", "ability_stars",

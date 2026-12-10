@@ -26,6 +26,14 @@ def create_app(state: AppState, graphics: GraphicsIndex, stop: Any = None) -> An
 
     app = FastAPI(title="FM Scout", docs_url=None, redoc_url=None)
 
+    @app.middleware("http")
+    async def fresh_static(request: Request, call_next: Any) -> Any:
+        """La fenêtre garde sinon l'ancien JS/CSS après une mise à jour."""
+        response = await call_next(request)
+        if request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
     @app.exception_handler(ScoutError)
     async def scout_error(_: Request, exc: ScoutError) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=503 if state.data is None else 400)
@@ -97,7 +105,8 @@ def create_app(state: AppState, graphics: GraphicsIndex, stop: Any = None) -> An
     def search(pos: str | None = None, role: str | None = None, min_age: int | None = None,
                max_age: int | None = None, max_fee: str | None = None, max_wage: str | None = None,
                min_ca: float | None = None, min_pa: float | None = None, contract_months: int | None = None,
-               free: bool = False, limit: int = 40) -> Any:
+               free: bool = False, name: str | None = None, limit: int = 50, offset: int = 0,
+               sort: str | None = None, desc: bool = True, nat: int | None = None) -> Any:
         wage = None
         if max_wage:
             if (parsed := parse_wage(max_wage)) is None:
@@ -105,10 +114,24 @@ def create_app(state: AppState, graphics: GraphicsIndex, stop: Any = None) -> An
             wage = parsed[1]
         filters = dict(position=pos or None, role=role or None, min_age=min_age, max_age=max_age,
                        max_fee=money(max_fee), max_wage=wage, min_ca=min_ca, min_pa=min_pa,
-                       contract_max_months=contract_months, free_agents_only=free, limit=min(limit, 100))
+                       contract_max_months=contract_months, free_agents_only=free,
+                       name=(name or "").strip() or None, limit=min(limit, 100), offset=max(offset, 0),
+                       sort_by=sort or None, descending=desc, nation=nat)
         data = state.require()
         return state.cached(("search", tuple(sorted(filters.items()))),
                             lambda: views.search_view(data, state.roles, **filters))
+
+    @app.get("/api/nations")
+    def nations() -> Any:
+        """Nationalités présentes dans la save (principale), avec le nombre de joueurs."""
+        data = state.require()
+
+        def build() -> list[dict[str, int]]:
+            if "nations" not in data.players:
+                return []
+            first = data.players["nations"].map(lambda n: n[0] if isinstance(n, list) and n else None).dropna()
+            return [{"id": int(k), "count": int(v)} for k, v in first.value_counts().items()]
+        return state.cached("nations", build)
 
     @app.post("/api/shutdown")
     def shutdown() -> dict[str, bool]:

@@ -36,7 +36,7 @@ def fair_wage(squad: pd.DataFrame, ca: float | None, exclude: str | None = None)
         return (None, 0)
     close = pool[(pool["ca"] - ca).abs() <= FAIR_CA_GAP]
     if len(close) < FAIR_MIN_PEERS:
-        close = pool.assign(gap=(pool["ca"] - ca).abs()).nsmallest(5, "gap")
+        close = pool.loc[(pool["ca"] - ca).abs().nsmallest(5).index]
     return (float(close["wage_max"].median()), len(close))
 
 
